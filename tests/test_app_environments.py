@@ -72,32 +72,22 @@ class AppEnvironmentTests(unittest.TestCase):
         self.assertEqual(cors["AllowOrigins"], ["*"])
         self.assertEqual(set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"})
 
-    def test_every_environment_is_single_region_in_the_primary_region(self):
-        for name, config in self.config.items():
-            with self.subTest(environment=name):
-                self.assertNotIn("region", config)
-                self.assertEqual(config["primary_region"], "us-east-1")
-                self.assertEqual(config["secondary_regions"], [])
-                self.assertNotIn("witness_region", config)
-
-    def test_invalid_or_multi_region_layouts_stop_synthesis(self):
-        dev = {
-            key: value
-            for key, value in self.config["dev"].items()
-            if key not in ("primary_region", "secondary_regions")
-        }
-        cases = {
-            "Rename the environment's 'region' key": {**dev, "region": "us-east-1"},
-            "multi-region deployment is not implemented": {
-                **dev,
-                "primary_region": "us-east-1",
-                "secondary_regions": ["us-east-2"],
-                "witness_region": "us-west-2",
-            },
-        }
-        for message, config in cases.items():
-            with self.subTest(message=message), tempfile.TemporaryDirectory() as out:
-                result = self.run_app("dev", {"dev": config}, out)
+    def test_secondary_regions_stop_synthesis(self):
+        invalid = "secondary_regions must be empty or list two regions"
+        cases = (
+            (["us-east-2", "us-west-2"], "Multi-region deployment is not implemented"),
+            (["us-east-2"], invalid),
+            (["us-east-2", "us-west-2", "us-west-1"], invalid),
+            (["us-east-2", "us-east-2"], invalid),
+            (["us-east-1", "us-east-2"], invalid),
+        )
+        for secondary_regions, message in cases:
+            dev = {**self.config["dev"], "secondary_regions": secondary_regions}
+            with (
+                self.subTest(secondary_regions=secondary_regions),
+                tempfile.TemporaryDirectory() as out,
+            ):
+                result = self.run_app("dev", {"dev": dev}, out)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse((Path(out) / "manifest.json").exists())

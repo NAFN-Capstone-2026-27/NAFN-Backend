@@ -18,8 +18,6 @@ import boto3
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import BotoCoreError, ClientError
 
-from NAFNBackend.environment_config import region_layout
-
 CDK_JSON = Path(__file__).parent / "cdk.json"
 WRITABLE_ENVIRONMENTS = {"dev", "staging"}
 # List endpoints use eventually consistent reads, so a record created moments
@@ -39,8 +37,7 @@ def main():
             raise ValueError(f"Unknown environment: {args.env}")
         config = environments[args.env]
         session = boto3.Session(
-            profile_name=args.profile,
-            region_name=region_layout(config).primary_region,
+            profile_name=args.profile, region_name=config["primary_region"]
         )
         check_target_is_writable(args.env, environments, session)
         return run_checks(session, config)
