@@ -63,7 +63,7 @@ class ListPartnersTests(unittest.TestCase):
         response = list_partners.handler({}, None)
         self.assertEqual(json.loads(response["body"]), {"partners": [first, second]})
         self.paginator.paginate.assert_called_once_with(
-            TableName="test-partners", ConsistentRead=True
+            TableName="test-partners", ConsistentRead=False
         )
 
     def test_scan_failure_does_not_return_a_misleading_partial_listing(self):
@@ -82,7 +82,7 @@ class ListPartnersTests(unittest.TestCase):
             region_name="us-east-1",
         ).resource("dynamodb")
         client = resource.meta.client
-        expected = {"TableName": "test-partners", "ConsistentRead": True}
+        expected = {"TableName": "test-partners", "ConsistentRead": False}
         with (
             Stubber(client) as stubber,
             patch.object(list_partners, "table", resource.Table("test-partners")),

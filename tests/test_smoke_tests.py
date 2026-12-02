@@ -132,6 +132,7 @@ class SmokeTests(unittest.TestCase):
         unexpected_create_status=False,
         fail_listing=False,
         cleanup_failure=False,
+        stale_listings=0,
     ):
         outputs = {
             "ApiUrl": "https://api.dev.example.org",
@@ -140,6 +141,7 @@ class SmokeTests(unittest.TestCase):
         }
         records = {"partners": [], "resources": []}
         deleted = []
+        self.listing_calls = {"partners": 0, "resources": 0}
         tables = {name: MagicMock() for name in records}
         self.tables = tables
         self.session.resource.return_value.Table.side_effect = tables.__getitem__
@@ -170,6 +172,9 @@ class SmokeTests(unittest.TestCase):
             if method == "GET":
                 if fail_listing:
                     raise OSError("HTTP unavailable")
+                self.listing_calls[name] += 1
+                if self.listing_calls[name] <= stale_listings:
+                    return 200, {name: []}
                 return 200, {name: records[name].copy()}
             key = "partnerId" if name == "partners" else "resourceId"
             if name == "resources":
@@ -188,8 +193,10 @@ class SmokeTests(unittest.TestCase):
         with (
             patch.object(smoke, "stack_outputs", return_value=outputs),
             patch.object(smoke, "request", side_effect=request),
+            patch.object(smoke.time, "sleep") as sleep,
         ):
             result = smoke.run_checks(self.session, self.config)
+        self.sleep = sleep
         return result, records, deleted
 
     def test_full_smoke_flow_passes_and_removes_resources_before_partners(self):
@@ -201,6 +208,24 @@ class SmokeTests(unittest.TestCase):
             ["resources", "partners"],
         )
         self.assertIn("4/4 checks passed", self.output.getvalue())
+
+    def test_listing_is_polled_until_a_lagging_read_includes_new_records(self):
+        result, records, _ = self.exercise_backend(stale_listings=2)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.listing_calls, {"partners": 3, "resources": 3})
+        self.assertEqual(self.sleep.call_count, 4)
+        self.assertEqual(records, {"partners": [], "resources": []})
+        self.assertIn("4/4 checks passed", self.output.getvalue())
+
+    def test_listing_that_never_includes_new_records_fails_and_cleans_up(self):
+        result, records, _ = self.exercise_backend(stale_listings=smoke.LIST_ATTEMPTS)
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            self.listing_calls,
+            {"partners": smoke.LIST_ATTEMPTS, "resources": smoke.LIST_ATTEMPTS},
+        )
+        self.assertEqual(records, {"partners": [], "resources": []})
+        self.assertIn("2/4 checks passed", self.output.getvalue())
 
     def test_create_with_unexpected_status_is_also_cleaned_up(self):
         result, records, deleted = self.exercise_backend(unexpected_create_status=True)
