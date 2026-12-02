@@ -83,7 +83,7 @@ class ListResourcesTests(unittest.TestCase):
         self.assertIsInstance(items[1]["lat"], int)
         self.assertNotIn("partnerId", items[0])
         self.paginator.paginate.assert_called_once_with(
-            TableName="test-resources", ConsistentRead=True
+            TableName="test-resources", ConsistentRead=False
         )
 
     def test_scan_failure_does_not_return_partial_success(self):
@@ -102,7 +102,7 @@ class ListResourcesTests(unittest.TestCase):
             region_name="us-east-1",
         ).resource("dynamodb")
         client = resource.meta.client
-        expected = {"TableName": "test-resources", "ConsistentRead": True}
+        expected = {"TableName": "test-resources", "ConsistentRead": False}
         with (
             Stubber(client) as stubber,
             patch.object(list_resources, "table", resource.Table("test-resources")),

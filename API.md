@@ -40,6 +40,10 @@ base URL; there is no `/api` prefix.
   records before submitting again.
 - GET endpoints return all records for the demo dataset, with no pagination,
   filters, or guaranteed order. Sort/filter the returned arrays in the frontend.
+- GET endpoints are eventually consistent: a record created moments ago can be
+  missing from the list briefly, usually for under a second. Use the POST
+  response to show a new record instead of re-fetching the list, and wait
+  before treating a missing record as a failed submission.
 - Requests are limited to about 10/second with burst capacity of 20 across callers.
   Handle HTTP 429 (too many requests). Unknown routes return 404.
 - There are no update/delete endpoints or individual-record GET endpoints.

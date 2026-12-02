@@ -8,6 +8,7 @@ This script writes to AWS. Only explicitly allowed environments may be tested.
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -19,6 +20,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 CDK_JSON = Path(__file__).parent / "cdk.json"
 WRITABLE_ENVIRONMENTS = {"dev", "staging"}
+# List endpoints use eventually consistent reads, so a record created moments
+# ago can briefly be missing. Poll for it before failing the check.
+LIST_ATTEMPTS = 5
+LIST_RETRY_SECONDS = 1
 
 
 def main():
@@ -94,19 +99,12 @@ def run_checks(session, config):
             return 1
         results = [partner_created]
 
-        status, body = request("GET", partners_url)
-        results.append(
-            check(
-                "List the new partner",
-                status == 200
-                and any(
-                    item.get("partnerId") == partner_id
-                    for item in body.get("partners", [])
-                ),
-                status,
-                body,
-            )
+        status, body, found = list_until_found(
+            partners_url,
+            "partners",
+            lambda item: item.get("partnerId") == partner_id,
         )
+        results.append(check("List the new partner", found, status, body))
 
         status, body, resource_id = post(
             resources_url,
@@ -126,21 +124,18 @@ def run_checks(session, config):
             )
         )
 
-        status, body = request("GET", resources_url)
+        status, body, found = list_until_found(
+            resources_url,
+            "resources",
+            lambda item: (
+                resource_id is not None
+                and item.get("resourceId") == resource_id
+                and item.get("lat") == resource["lat"]
+                and item.get("lng") == resource["lng"]
+            ),
+        )
         results.append(
-            check(
-                "List the new resource with its coordinates",
-                status == 200
-                and resource_id is not None
-                and any(
-                    item.get("resourceId") == resource_id
-                    and item.get("lat") == resource["lat"]
-                    and item.get("lng") == resource["lng"]
-                    for item in body.get("resources", [])
-                ),
-                status,
-                body,
-            )
+            check("List the new resource with its coordinates", found, status, body)
         )
     finally:
         # Reverse creation order removes linked resources before partners.
@@ -156,6 +151,20 @@ def run_checks(session, config):
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed")
     return 0 if passed == len(results) else 1
+
+
+def list_until_found(url, field, matches):
+    """GET a listing until an item matches; return the last response and result."""
+    for attempt in range(LIST_ATTEMPTS):
+        if attempt:
+            time.sleep(LIST_RETRY_SECONDS)
+        status, body = request("GET", url)
+        found = status == 200 and any(
+            matches(item) for item in body.get(field, []) if isinstance(item, dict)
+        )
+        if found:
+            break
+    return status, body, found
 
 
 def is_uuid(value):
