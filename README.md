@@ -90,7 +90,9 @@ Per-environment settings live under `context.environments` in `cdk.json`. Each e
 | Key               | Description                                         |
 | ----------------- | --------------------------------------------------- |
 | `account`         | AWS account ID to deploy into                       |
-| `region`          | AWS region to deploy into                           |
+| `primary_region`  | AWS region to deploy into, such as `us-east-1`      |
+| `secondary_regions` | Optional. Additional API regions for a multi-region deployment. Empty or omitted means single-region. Multi-region deployment is not implemented yet, so the app currently rejects a nonempty list |
+| `witness_region`  | Optional. DynamoDB witness region; required with exactly one secondary region and not allowed otherwise |
 | `certificate_arn` | ARN of the existing ACM certificate in `us-east-1` |
 | `hosted_zone_id`  | ID of the existing Route 53 hosted zone             |
 | `hosted_zone_name`| Name of the hosted zone (for example `nafn.us`)     |
@@ -100,6 +102,11 @@ Per-environment settings live under `context.environments` in `cdk.json`. Each e
 | `frontend_preview_github_oidc_subject` | Optional. Enables frontend previews and sets the exact GitHub OIDC subject allowed to assume the preview deployment role. Configured in dev only |
 | `cdk_deploy_github_oidc_subject` | Optional. Exact GitHub OIDC subject allowed to assume the CDK deployment role |
 | `cors_allow_origins` | Optional. List of browser origins allowed by the API. Defaults to `["*"]` |
+
+Multi-region tables use DynamoDB multi-region strong consistency, which needs
+exactly three regions: the primary plus two secondary regions, or the primary
+plus one secondary region and a witness region. The witness stores replication
+data only and serves no API. `NAFNBackend/environment_config.py` checks these rules.
 
 The configured environments are `dev.nafn.us`, `staging.nafn.us`, and `nafn.us` for dev, staging, and prod.
 
@@ -136,7 +143,7 @@ environments. Each workflow deploys all stacks in the selected revision.
 | --- | --- |
 | `AWS_ROLE_ARN` | `CdkDeployRoleArn` from the target account's OIDC stack |
 
-The workflows read the AWS account and region from `cdk.json` and verify the
+The workflows read the AWS account and primary region from `cdk.json` and verify the
 authenticated account before deploying.
 
 Before the first workflow run in each environment, use separate AWS credentials

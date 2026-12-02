@@ -4,6 +4,7 @@ from aws_cdk import App, Environment
 
 from NAFNBackend.BackendInfrastructure.nafn_backend_stack import NafnBackendStack
 from NAFNBackend.DeploymentInfrastructure.github_oidc_stack import GitHubOidcStack
+from NAFNBackend.environment_config import region_layout
 from NAFNBackend.FrontendInfrastructure.frontend_stack import FrontendStack
 
 app = App()
@@ -22,7 +23,12 @@ config = environments[environment_name]
 
 # Intentionally errors if doesn't exist
 account = config["account"]
-region = config["region"]
+regions = region_layout(config)
+if regions.is_multi_region:
+    raise ValueError(
+        f"'{environment_name}' sets secondary_regions, but multi-region "
+        "deployment is not implemented yet."
+    )
 # TODO: These parameters should be tied to the account and region.
 cert_arn = config["certificate_arn"]
 hosted_zone_id = config["hosted_zone_id"]
@@ -33,7 +39,7 @@ frontend_preview_github_oidc_subject = config.get(
     "frontend_preview_github_oidc_subject"
 )
 
-env = Environment(account=account, region=region)
+env = Environment(account=account, region=regions.primary_region)
 
 FrontendStack(
     app,

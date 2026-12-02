@@ -18,6 +18,8 @@ import boto3
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import BotoCoreError, ClientError
 
+from NAFNBackend.environment_config import region_layout
+
 CDK_JSON = Path(__file__).parent / "cdk.json"
 WRITABLE_ENVIRONMENTS = {"dev", "staging"}
 # List endpoints use eventually consistent reads, so a record created moments
@@ -36,7 +38,10 @@ def main():
         if args.env not in environments:
             raise ValueError(f"Unknown environment: {args.env}")
         config = environments[args.env]
-        session = boto3.Session(profile_name=args.profile, region_name=config["region"])
+        session = boto3.Session(
+            profile_name=args.profile,
+            region_name=region_layout(config).primary_region,
+        )
         check_target_is_writable(args.env, environments, session)
         return run_checks(session, config)
     except (ValueError, RuntimeError, BotoCoreError, ClientError, OSError) as error:
@@ -193,7 +198,7 @@ def check_target_is_writable(env_name, environments, session):
             continue
         if all(
             other.get(key) == config[key]
-            for key in ("account", "region", "project_name")
+            for key in ("account", "primary_region", "project_name")
         ):
             raise ValueError(
                 f"'{env_name}' shares a stack with disallowed environment '{other_name}'."

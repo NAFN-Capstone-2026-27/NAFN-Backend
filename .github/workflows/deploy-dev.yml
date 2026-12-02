@@ -63,14 +63,14 @@ jobs:
         id: target
         run: |
           if ! account="$(jq -er '.context.environments.dev.account | select(length > 0)' cdk.json)" ||
-             ! region="$(jq -er '.context.environments.dev.region | select(length > 0)' cdk.json)"; then
-            echo '::error::Could not read the dev AWS account and region from main.'
+             ! region="$(jq -er '.context.environments.dev.primary_region | select(length > 0)' cdk.json)"; then
+            echo '::error::Could not read the dev AWS account and primary region from main.'
             exit 1
           fi
           if ! jq -e --arg account "$account" --arg region "$region" '
-            .context.environments.dev | .account == $account and .region == $region
+            .context.environments.dev | .account == $account and .primary_region == $region
           ' candidate/cdk.json > /dev/null; then
-            echo '::error::The candidate CDK config must match the dev AWS account and region on main.'
+            echo '::error::The candidate CDK config must match the dev AWS account and primary region on main.'
             exit 1
           fi
           printf 'account=%s\nregion=%s\n' "$account" "$region" >> "$GITHUB_OUTPUT"

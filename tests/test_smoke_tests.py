@@ -17,7 +17,7 @@ class SmokeTests(unittest.TestCase):
     def setUp(self):
         self.config = {
             "account": "123456789012",
-            "region": "us-east-1",
+            "primary_region": "us-east-1",
             "project_name": "Demo",
             "domain_name": "dev.example.org",
         }
