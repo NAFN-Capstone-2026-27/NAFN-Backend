@@ -105,6 +105,25 @@ class SmokeTests(unittest.TestCase):
                 smoke.run_checks(self.session, self.config)
             request.assert_not_called()
 
+    def test_outputs_are_read_from_the_data_and_primary_api_stacks(self):
+        outputs = {
+            "Demo-Data": {"PartnersTableName": "p", "ResourcesTableName": "r"},
+            "Demo-Api-us-east-1": {"ApiUrl": "https://api.example.org"},
+        }
+        with (
+            patch.object(
+                smoke, "stack_outputs", side_effect=lambda _, name: outputs[name]
+            ) as stack_outputs,
+            patch.object(smoke, "request") as request,
+        ):
+            with self.assertRaisesRegex(ValueError, "https://api.dev.example.org"):
+                smoke.run_checks(self.session, self.config)
+            request.assert_not_called()
+        self.assertEqual(
+            [c.args[1] for c in stack_outputs.call_args_list],
+            ["Demo-Data", "Demo-Api-us-east-1"],
+        )
+
     def test_unexpected_api_endpoint_stops_before_requests(self):
         for api_url in (
             "https://api.example.org",

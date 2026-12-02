@@ -6,10 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aws_cdk import App, Environment
 from aws_cdk.assertions import Template
-
-from NAFNBackend.BackendInfrastructure.nafn_backend_stack import NafnBackendStack
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,22 +52,37 @@ class AppEnvironmentTests(unittest.TestCase):
             }
             return stacks, templates
 
-    def test_dev_synthesizes_frontend_backend_and_github_oidc(self):
-        stacks, templates = self.synthesize("dev")
-        self.assertEqual(
-            set(stacks), {"NAFN-Frontend", "NAFN-Backend", "NAFN-GitHubOidc"}
-        )
-        self.assertTrue(
-            all(
-                a["environment"] == "aws://463735866782/us-east-1"
-                for a in stacks.values()
-            )
-        )
-        self.assert_api_domain(templates["NAFN-Backend"], "api.dev.nafn.us")
-        api = templates["NAFN-Backend"]["Resources"]["NafnApi5CAE70CD"]
-        cors = api["Properties"]["CorsConfiguration"]
-        self.assertEqual(cors["AllowOrigins"], ["*"])
-        self.assertEqual(set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"})
+    def test_each_environment_synthesizes_data_and_primary_api_stacks(self):
+        for name, account, domain in (
+            ("dev", "463735866782", "api.dev.nafn.us"),
+            ("staging", "689508754428", "api.staging.nafn.us"),
+            ("prod", "892077328991", "api.nafn.us"),
+        ):
+            with self.subTest(environment=name):
+                stacks, templates = self.synthesize(name)
+                self.assertEqual(
+                    set(stacks),
+                    {
+                        "NAFN-Frontend",
+                        "NAFN-Data",
+                        "NAFN-Api-us-east-1",
+                        "NAFN-GitHubOidc",
+                    },
+                )
+                self.assertTrue(
+                    all(
+                        a["environment"] == f"aws://{account}/us-east-1"
+                        for a in stacks.values()
+                    )
+                )
+                self.assertIn("NAFN-Data", stacks["NAFN-Api-us-east-1"]["dependencies"])
+                self.assert_api_domain(templates["NAFN-Api-us-east-1"], domain)
+                api = templates["NAFN-Api-us-east-1"]["Resources"]["NafnApi5CAE70CD"]
+                cors = api["Properties"]["CorsConfiguration"]
+                self.assertEqual(cors["AllowOrigins"], ["*"])
+                self.assertEqual(
+                    set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"}
+                )
 
     def test_secondary_regions_stop_synthesis(self):
         invalid = "secondary_regions must be empty or list two regions"
@@ -92,37 +104,6 @@ class AppEnvironmentTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertFalse((Path(out) / "manifest.json").exists())
 
-    def test_prod_backend_configuration_preserves_existing_api_and_allows_any_origin(
-        self,
-    ):
-        config = self.config["prod"]
-        with tempfile.TemporaryDirectory() as directory:
-            app = App(outdir=directory)
-            stack = NafnBackendStack(
-                app,
-                f"{config['project_name']}-Backend",
-                domain_name=config["domain_name"],
-                hosted_zone_id=config["hosted_zone_id"],
-                hosted_zone_name=config["hosted_zone_name"],
-                cors_allow_origins=config["cors_allow_origins"],
-                env=Environment(
-                    account=config["account"], region=config["primary_region"]
-                ),
-            )
-            template = Template.from_stack(stack).to_json()
-        self.assertEqual(stack.stack_name, "NAFN-Backend")
-        self.assertEqual(stack.environment, "aws://892077328991/us-east-1")
-        resources = template["Resources"]
-        self.assertIn("NafnApi5CAE70CD", resources)
-        self.assertEqual(resources["NafnApi5CAE70CD"]["Type"], "AWS::ApiGatewayV2::Api")
-        self.assertEqual(
-            resources["NafnApi5CAE70CD"]["Properties"]["CorsConfiguration"][
-                "AllowOrigins"
-            ],
-            ["*"],
-        )
-        self.assert_api_domain(template, "api.nafn.us")
-
     def assert_api_domain(self, template, domain):
         assertions = Template.from_json(template)
         assertions.has_resource_properties(
@@ -137,7 +118,13 @@ class AppEnvironmentTests(unittest.TestCase):
             {"ApiId": {"Ref": "NafnApi5CAE70CD"}},
         )
         assertions.has_resource_properties(
-            "AWS::Route53::RecordSet", {"Name": f"{domain}.", "Type": "A"}
+            "AWS::Route53::RecordSet",
+            {
+                "Name": f"{domain}.",
+                "Type": "A",
+                "Region": "us-east-1",
+                "SetIdentifier": "us-east-1",
+            },
         )
         self.assertEqual(template["Outputs"]["ApiUrl"]["Value"], f"https://{domain}")
 

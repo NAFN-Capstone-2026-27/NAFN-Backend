@@ -2,7 +2,8 @@
 
 from aws_cdk import App, Environment
 
-from NAFNBackend.BackendInfrastructure.nafn_backend_stack import NafnBackendStack
+from NAFNBackend.BackendInfrastructure.api_stack import NafnApiStack
+from NAFNBackend.BackendInfrastructure.data_stack import NafnDataStack
 from NAFNBackend.DeploymentInfrastructure.github_oidc_stack import GitHubOidcStack
 from NAFNBackend.FrontendInfrastructure.frontend_stack import FrontendStack
 
@@ -58,15 +59,20 @@ FrontendStack(
     enable_previews=bool(frontend_preview_github_oidc_subject),
 )
 
-NafnBackendStack(
+data_stack = NafnDataStack(app, f"{project_name}-Data", env=env)
+
+api_stack = NafnApiStack(
     app,
-    f"{project_name}-Backend",
+    f"{project_name}-Api-{primary_region}",
     domain_name=domain_name,
     hosted_zone_id=hosted_zone_id,
     hosted_zone_name=hosted_zone_name,
     cors_allow_origins=config.get("cors_allow_origins"),
     env=env,
 )
+# The API finds the tables by name rather than through stack outputs, so
+# declare the dependency to deploy the tables first.
+api_stack.add_stack_dependency(data_stack)
 
 GitHubOidcStack(
     app,
