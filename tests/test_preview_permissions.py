@@ -19,7 +19,7 @@ class PreviewPermissionsTests(unittest.TestCase):
         cls.config = config
         cls.output_dir = tempfile.TemporaryDirectory()
         app = App(outdir=cls.output_dir.name)
-        env = Environment(account=config["account"], region=config["region"])
+        env = Environment(account=config["account"], region=config["primary_region"])
         frontend_stack = FrontendStack(
             app,
             "FrontendTest",
@@ -218,7 +218,9 @@ class PreviewEnvironmentTests(unittest.TestCase):
                 config = environments[name]
                 self.assertNotIn("frontend_preview_github_oidc_subject", config)
                 app = App(outdir=outdir)
-                env = Environment(account=config["account"], region=config["region"])
+                env = Environment(
+                    account=config["account"], region=config["primary_region"]
+                )
                 stack = FrontendStack(
                     app,
                     f"{name}Test",

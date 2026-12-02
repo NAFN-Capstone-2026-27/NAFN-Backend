@@ -90,7 +90,8 @@ Per-environment settings live under `context.environments` in `cdk.json`. Each e
 | Key               | Description                                         |
 | ----------------- | --------------------------------------------------- |
 | `account`         | AWS account ID to deploy into                       |
-| `region`          | AWS region to deploy into                           |
+| `primary_region`  | AWS region to deploy into, such as `us-east-1`      |
+| `secondary_regions` | Optional. Empty or omitted means single-region. For a future multi-region deployment, list exactly two other regions: multi-region strongly consistent DynamoDB tables need three. The app currently rejects a nonempty list |
 | `certificate_arn` | ARN of the existing ACM certificate in `us-east-1` |
 | `hosted_zone_id`  | ID of the existing Route 53 hosted zone             |
 | `hosted_zone_name`| Name of the hosted zone (for example `nafn.us`)     |
@@ -136,7 +137,7 @@ environments. Each workflow deploys all stacks in the selected revision.
 | --- | --- |
 | `AWS_ROLE_ARN` | `CdkDeployRoleArn` from the target account's OIDC stack |
 
-The workflows read the AWS account and region from `cdk.json` and verify the
+The workflows read the AWS account and primary region from `cdk.json` and verify the
 authenticated account before deploying.
 
 Before the first workflow run in each environment, use separate AWS credentials

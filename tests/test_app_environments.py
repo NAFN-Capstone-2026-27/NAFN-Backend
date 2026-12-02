@@ -21,26 +21,25 @@ class AppEnvironmentTests(unittest.TestCase):
             "environments"
         ]
 
+    def run_app(self, environment, environments, directory):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "app.py")],
+            cwd=directory,
+            env={
+                **os.environ,
+                "CDK_OUTDIR": directory,
+                "CDK_CONTEXT_JSON": json.dumps(
+                    {"env": environment, "environments": environments}
+                ),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
     def synthesize(self, environment):
         with tempfile.TemporaryDirectory() as directory:
-            subprocess.run(
-                [sys.executable, str(ROOT / "app.py")],
-                cwd=directory,
-                env={
-                    **os.environ,
-                    "CDK_OUTDIR": directory,
-                    "CDK_CONTEXT_JSON": json.dumps(
-                        {
-                            "env": environment,
-                            "environments": self.config,
-                        }
-                    ),
-                },
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=60,
-            )
+            self.run_app(environment, self.config, directory).check_returncode()
             root = Path(directory)
             manifest = json.loads((root / "manifest.json").read_text())
             stacks = {
@@ -73,6 +72,26 @@ class AppEnvironmentTests(unittest.TestCase):
         self.assertEqual(cors["AllowOrigins"], ["*"])
         self.assertEqual(set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"})
 
+    def test_secondary_regions_stop_synthesis(self):
+        invalid = "secondary_regions must be empty or list two regions"
+        cases = (
+            (["us-east-2", "us-west-2"], "Multi-region deployment is not implemented"),
+            (["us-east-2"], invalid),
+            (["us-east-2", "us-west-2", "us-west-1"], invalid),
+            (["us-east-2", "us-east-2"], invalid),
+            (["us-east-1", "us-east-2"], invalid),
+        )
+        for secondary_regions, message in cases:
+            dev = {**self.config["dev"], "secondary_regions": secondary_regions}
+            with (
+                self.subTest(secondary_regions=secondary_regions),
+                tempfile.TemporaryDirectory() as out,
+            ):
+                result = self.run_app("dev", {"dev": dev}, out)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((Path(out) / "manifest.json").exists())
+
     def test_prod_backend_configuration_preserves_existing_api_and_allows_any_origin(
         self,
     ):
@@ -86,7 +105,9 @@ class AppEnvironmentTests(unittest.TestCase):
                 hosted_zone_id=config["hosted_zone_id"],
                 hosted_zone_name=config["hosted_zone_name"],
                 cors_allow_origins=config["cors_allow_origins"],
-                env=Environment(account=config["account"], region=config["region"]),
+                env=Environment(
+                    account=config["account"], region=config["primary_region"]
+                ),
             )
             template = Template.from_stack(stack).to_json()
         self.assertEqual(stack.stack_name, "NAFN-Backend")

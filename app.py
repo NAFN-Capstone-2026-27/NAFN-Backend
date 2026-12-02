@@ -22,7 +22,18 @@ config = environments[environment_name]
 
 # Intentionally errors if doesn't exist
 account = config["account"]
-region = config["region"]
+primary_region = config["primary_region"]
+secondary_regions = config.get("secondary_regions", [])
+# Multi-region strongly consistent DynamoDB tables need exactly three regions.
+if secondary_regions and (
+    len(secondary_regions) != 2 or len({primary_region, *secondary_regions}) != 3
+):
+    raise ValueError(
+        "secondary_regions must be empty or list two regions that differ from "
+        "each other and from primary_region."
+    )
+if secondary_regions:
+    raise ValueError("Multi-region deployment is not implemented yet.")
 # TODO: These parameters should be tied to the account and region.
 cert_arn = config["certificate_arn"]
 hosted_zone_id = config["hosted_zone_id"]
@@ -33,7 +44,7 @@ frontend_preview_github_oidc_subject = config.get(
     "frontend_preview_github_oidc_subject"
 )
 
-env = Environment(account=account, region=region)
+env = Environment(account=account, region=primary_region)
 
 FrontendStack(
     app,

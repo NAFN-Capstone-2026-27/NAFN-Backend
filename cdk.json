@@ -23,7 +23,8 @@
         "project_name": "NAFN",
         "domain_name": "dev.nafn.us",
         "account": "463735866782",
-        "region": "us-east-1",
+        "primary_region": "us-east-1",
+        "secondary_regions": [],
         "frontend_preview_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:dev",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:dev",
         "cors_allow_origins": ["*"]
@@ -35,7 +36,8 @@
         "project_name": "NAFN",
         "domain_name": "nafn.us",
         "account": "892077328991",
-        "region": "us-east-1",
+        "primary_region": "us-east-1",
+        "secondary_regions": [],
         "frontend_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:prod",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:prod",
         "cors_allow_origins": ["*"]
@@ -47,7 +49,8 @@
         "project_name": "NAFN",
         "domain_name": "staging.nafn.us",
         "account": "689508754428",
-        "region": "us-east-1",
+        "primary_region": "us-east-1",
+        "secondary_regions": [],
         "frontend_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:staging",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:staging"
       }

@@ -34,8 +34,8 @@ jobs:
         id: target
         run: |
           jq -er '.context.environments.staging |
-            select((.account | length > 0) and (.region | length > 0)) |
-            "account=\(.account)\nregion=\(.region)"' cdk.json >> "$GITHUB_OUTPUT"
+            select((.account | length > 0) and (.primary_region | length > 0)) |
+            "account=\(.account)\nregion=\(.primary_region)"' cdk.json >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to AWS
         uses: aws-actions/configure-aws-credentials@v6.3.0
