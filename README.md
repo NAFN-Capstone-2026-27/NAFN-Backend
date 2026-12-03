@@ -16,7 +16,7 @@ AWS CDK (Python) infrastructure for NAFN.
   - An EIN reservations table (`NAFN-PartnerEinReservations`) keyed by `ein`, which holds one item per claimed EIN. Partner creation conditionally claims the EIN here before writing the partner; claims are never released automatically
   - The tables are kept if the stack is deleted. Outputs `PartnersTableName`, `ResourcesTableName`, and `PartnerEinReservationsTableName`
   - Deploys to `primary_region`. With `secondary_regions`, each table is a multi-region strongly consistent (MRSC) global table with a full replica in all three regions
-- **NafnApiStack** (`NAFNBackend/BackendInfrastructure/api_stack.py`, stack `<project_name>-Api-<region>`) serves the API in one region. There is one per region, primary first:
+- **NafnApiStack** (`NAFNBackend/BackendInfrastructure/api_stack.py`, stack `<project_name>-Api-<region>`) serves the API in one region. There is one per region:
   - An HTTP API with GET and POST routes for `/partners` and `/resources`, backed by Lambda functions that use the data stack's tables in the same region, found by name
   - A `GET /health` route that returns 200 when the region can make a strongly consistent read of its partners table and 503 when it cannot. It is meant for Route 53 health checks
   - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`), with a Route 53 latency alias record identified by the region, so other regions can later add their own
@@ -24,7 +24,7 @@ AWS CDK (Python) infrastructure for NAFN.
   - A DNS-validated regional ACM certificate covering both hostnames
   - With `secondary_regions`, a Route 53 HTTPS health check on `api-<region>.<domain_name>/health`, attached to the latency record. A region that fails it for about 90 seconds stops appearing in DNS answers for `api.<domain_name>`; clients that cached its address keep using it for up to the record's 60-second TTL. If every region fails, Route 53 answers with all of them. A single region has no health check
   - Outputs `ApiUrl`, the shared HTTPS API address, and `RegionalApiUrl`, this region's address
-  - Deploys after the data stack. Secondary regions each deploy after the previous region and after the OIDC stack, so a failed deployment stops before reaching the next region
+  - Deploys after the data stack
 - **GitHubOidcStack** (`NAFNBackend/DeploymentInfrastructure/github_oidc_stack.py`) lets GitHub Actions deploy to the account:
   - The account's GitHub OIDC provider (an account can only have one, so every deploy role shares it)
   - A staging and prod frontend deployment role, restricted to `frontend_github_oidc_subject`, that can upload to and delete from the website bucket
@@ -49,6 +49,9 @@ turns on the multi-region setup described above. Before deploying it:
 
 - Bootstrap CDK in each secondary region with
   `cdk bootstrap aws://<account>/<region>`.
+- The GitHub deploy role can only use the new regions once `NAFN-GitHubOidc`
+  is updated. If the first deployment's new-region stacks fail as not
+  authorized, rerun it, or deploy `NAFN-GitHubOidc` first.
 - Empty the tables. DynamoDB only converts an empty table to MRSC, and the
   conversion fails if anything is written during it. Copy the data out first and
   back in afterwards. Stop writes, for example by deleting the API stack,

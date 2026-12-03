@@ -61,7 +61,7 @@ data_stack = NafnDataStack(
     app, f"{project_name}-Data", replica_regions=secondary_regions, env=env
 )
 
-oidc_stack = GitHubOidcStack(
+GitHubOidcStack(
     app,
     f"{project_name}-GitHubOidc",
     env,
@@ -73,7 +73,6 @@ oidc_stack = GitHubOidcStack(
     deploy_regions=[primary_region, *secondary_regions],
 )
 
-previous_stack = data_stack
 for region in [primary_region, *secondary_regions]:
     api_stack = NafnApiStack(
         app,
@@ -87,13 +86,6 @@ for region in [primary_region, *secondary_regions]:
     )
     # The API finds the tables by name rather than through stack outputs, so
     # declare the dependency to deploy the tables and their replicas first.
-    # Chaining the regions deploys them one at a time, so a failed deployment
-    # stops before it reaches the next region.
-    api_stack.add_stack_dependency(previous_stack)
-    if region != primary_region:
-        # The deploy role can only use this region's CDK roles once the OIDC
-        # stack grants it.
-        api_stack.add_stack_dependency(oidc_stack)
-    previous_stack = api_stack
+    api_stack.add_stack_dependency(data_stack)
 
 app.synth()

@@ -140,19 +140,11 @@ class AppEnvironmentTests(unittest.TestCase):
                     [c["FullyQualifiedDomainName"] for c in checks],
                     [f"api-{region}.dev.nafn.us"],
                 )
-        # Regions deploy one at a time, after the tables and the deploy role.
-        dependencies = {
-            name: {d for d in stacks[name]["dependencies"] if not d.endswith(".assets")}
-            for name in api_stacks
-        }
-        self.assertEqual(
-            dependencies,
-            {
-                "NAFN-Api-us-east-1": {"NAFN-Data"},
-                "NAFN-Api-us-east-2": {"NAFN-Api-us-east-1", "NAFN-GitHubOidc"},
-                "NAFN-Api-us-west-2": {"NAFN-Api-us-east-2", "NAFN-GitHubOidc"},
-            },
-        )
+        for name in api_stacks:
+            self.assertEqual(
+                {d for d in stacks[name]["dependencies"] if not d.endswith(".assets")},
+                {"NAFN-Data"},
+            )
         for table in templates["NAFN-Data"]["Resources"].values():
             props = table["Properties"]
             self.assertEqual(props["MultiRegionConsistency"], "STRONG")
