@@ -17,9 +17,11 @@ AWS CDK (Python) infrastructure for NAFN.
   - The tables are kept if the stack is deleted. Outputs `PartnersTableName`, `ResourcesTableName`, and `PartnerEinReservationsTableName`
 - **NafnApiStack** (`NAFNBackend/BackendInfrastructure/api_stack.py`, stack `<project_name>-Api-<region>`) serves the API in one region:
   - An HTTP API with GET and POST routes for `/partners` and `/resources`, backed by Lambda functions that use the data stack's tables in the same region, found by name
-  - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`) with a DNS-validated regional ACM certificate
-  - A Route 53 latency alias record for `api.<domain_name>`, identified by the region, so other regions can later add their own
-  - Outputs `ApiUrl`, the custom HTTPS API address
+  - A `GET /health` route that returns 200 when the region can make a strongly consistent read of its partners table and 503 when it cannot. It has its own throttle (5 requests/second, burst 10) so other routes' traffic cannot crowd it out. It is meant for Route 53 health checks
+  - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`), with a Route 53 latency alias record identified by the region, so other regions can later add their own
+  - A second custom domain at `api-<region>.<domain_name>` (for example `api-us-east-1.dev.nafn.us`) with a plain alias record, so health checks and tests can reach one region directly
+  - A DNS-validated regional ACM certificate covering both hostnames
+  - Outputs `ApiUrl`, the shared HTTPS API address, and `RegionalApiUrl`, this region's address
   - Deploys after the data stack
 - **GitHubOidcStack** (`NAFNBackend/DeploymentInfrastructure/github_oidc_stack.py`) lets GitHub Actions deploy to the account:
   - The account's GitHub OIDC provider (an account can only have one, so every deploy role shares it)
@@ -181,7 +183,9 @@ access and update `AWS_ROLE_ARN` if the ARN changed.
 
 `python post_deployment_tests.py --env dev` checks the DynamoDB-backed API.
 It requires the stack's `ApiUrl` output to match the environment's custom HTTPS
-API address, such as `https://api.dev.nafn.us`.
+API address, such as `https://api.dev.nafn.us`, and its `RegionalApiUrl` output
+to match the primary region's address, such as `https://api-us-east-1.dev.nafn.us`.
+It first checks that `/health` on the regional address reports the primary region as healthy.
 It creates a temporary partner and a linked resource, checks validation and list
 responses, and cleans up both records. List endpoints are eventually consistent,
 so each list check retries for a few seconds before failing. It exits nonzero if a check fails.

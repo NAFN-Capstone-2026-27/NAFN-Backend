@@ -46,6 +46,8 @@ base URL; there is no `/api` prefix.
   before treating a missing record as a failed submission.
 - Requests are limited to about 10/second with burst capacity of 20 across callers.
   Handle HTTP 429 (too many requests). Unknown routes return 404.
+- `GET /health` exists for Route 53 health checks and returns 200 or 503 with
+  the serving region. Frontends should not call it.
 - There are no update/delete endpoints or individual-record GET endpoints.
   Partner links do not grant ownership or editing permissions.
 
