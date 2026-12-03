@@ -46,7 +46,7 @@ deploying to an environment, especially before promoting to prod.
 Setting `secondary_regions` to two regions, such as `["us-east-2", "us-west-2"]`,
 turns on the multi-region setup described above. Turning it on needs a CDK
 bootstrap in each new region and empty tables; follow
-[rollout 003](docs/rollouts/003-multi-region.md). Replicas cannot be added to or
+[rollout 001](docs/rollouts/001-multi-region.md). Replicas cannot be added to or
 removed from an MRSC table later, so changing `secondary_regions` means emptying
 the tables again.
 
@@ -159,8 +159,18 @@ environments. Each workflow deploys all stacks in the selected revision.
 The workflows read the AWS account and primary region from `cdk.json` and verify the
 authenticated account before deploying.
 
-Before the first workflow run in each environment, use separate AWS credentials
-to set up `NAFN-GitHubOidc` and configure `AWS_ROLE_ARN` from the stack output. If a later deployment breaks the role's trust or replaces the role, use separate credentials to restore
+Before the first workflow run in each environment, use separate administrator
+credentials for its account, for example `--profile NAFN-Production`:
+
+1. Bootstrap CDK in the primary region: `cdk bootstrap aws://<account>/<primary_region>`.
+   Secondary regions are bootstrapped when they are added; see
+   [rollout 001](docs/rollouts/001-multi-region.md).
+2. Deploy the OIDC stack: `cdk deploy NAFN-GitHubOidc -c env=<env>`.
+3. Set the backend repository's `AWS_ROLE_ARN` for that GitHub environment to
+   the stack's `CdkDeployRoleArn` output, and the frontend repository's role
+   ARN to `FrontendDeployRoleArn` (`FrontendPreviewDeployRoleArn` in dev).
+
+If a later deployment breaks the role's trust or replaces the role, use separate credentials to restore
 access and update `AWS_ROLE_ARN` if the ARN changed.
 
 - **Dev** — **Deploy backend PR to dev** accepts an open same-repo PR number or

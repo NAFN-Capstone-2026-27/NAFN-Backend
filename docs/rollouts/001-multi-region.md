@@ -1,4 +1,4 @@
-# 003: Multi-region
+# 001: Multi-region
 
 #37, #38, #40, and #41 added `/health`, regional hostnames, and support for
 `secondary_regions` in `cdk.json`. Listing two secondary regions turns the
@@ -15,15 +15,14 @@ The regions are `us-east-1` (primary), `us-east-2`, and `us-west-2`.
 | --- | --- | --- | --- |
 | Dev | ☐ | | |
 | Staging | ☐ | | |
-| Prod | ☐ | | Can skip the table conversion; see [Prod](#prod) |
+| Prod | ☐ | | Creates the tables fresh; see [Prod](#prod) |
 
 ## Before you start
 
-- Rollout 002, except in prod, where this rollout's first step comes before 002.
 - DynamoDB only converts an empty table to MRSC, and the conversion fails if
   anything is written during it. Dev and staging hold only test data, so their
-  tables are emptied. Converting tables with data worth keeping needs a
-  backup and restore, which no script does yet.
+  tables are emptied. Prod has no `NAFN-Data` tables yet, so they are created
+  as MRSC from the start.
 - Replicas cannot be added or removed later. Changing the regions again means
   emptying the tables again.
 - Each new region needs the CDK bootstrap before its first deployment.
@@ -75,21 +74,22 @@ The deploy role gains access to the new regions during this deployment. If the
 
 ## Prod
 
-Prod does not have `NAFN-Data` yet, so it can create MRSC tables from the start
-and copy its data straight into them, with no emptying or conversion. With
-`<profile>` `NAFN-Production` and `<account>` `892077328991`:
+Prod's old `NAFN-Backend` stack is still deployed. It serves an `execute-api`
+URL rather than `api.nafn.us`, and its tables are empty, so nothing needs to be
+copied and the new stacks can be deployed alongside it. With `NAFN-Production`
+as the profile:
 
-1. Bootstrap the secondary regions:
+1. Set up prod for GitHub Actions, as described in the README's
+   [GitHub Actions deployments](../../README.md#github-actions-deployments)
+   section.
+2. Bootstrap the secondary regions:
    `cdk bootstrap aws://892077328991/us-east-2 aws://892077328991/us-west-2 --profile NAFN-Production`.
-2. Merge a PR that sets prod's `secondary_regions` to `["us-east-2", "us-west-2"]`.
+3. Merge a PR that sets prod's `secondary_regions` to `["us-east-2", "us-west-2"]`.
    This deploys staging, which does not change prod.
-3. From that revision, do rollout 002. Its `cdk deploy NAFN-Data` step now
-   creates MRSC tables, and its copy fills them.
-4. Promote the staging run of that revision with **Promote backend to
-   production**.
-
-If prod turns out to already have `NAFN-Data` with data in it, stop: that needs
-the backup and restore described under **Before you start**.
+4. Promote that revision's staging run with **Promote backend to production**.
+   It creates `NAFN-Data` with MRSC tables and an API stack in each region.
+5. After checking the API, point the prod frontend at `https://api.nafn.us`.
+   Then do rollout 002 to remove the old stack.
 
 ## Verify
 
