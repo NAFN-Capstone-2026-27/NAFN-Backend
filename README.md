@@ -153,6 +153,7 @@ Per-environment settings live under `context.environments` in `cdk.json`. Each e
 | `cors_allow_origins` | Optional. List of browser origins allowed by the API. Defaults to `["*"]` |
 
 The configured environments are `dev.nafn.us`, `staging.nafn.us`, and `nafn.us` for dev, staging, and prod.
+Dev runs in `us-east-1`, `us-east-2`, and `us-west-2`; staging and prod run only in `us-east-1`.
 
 CloudFront uses the existing certificate configured for each environment. Preview requests
 use their PR's files and `index.html`; asset requests stay within that PR's prefix.

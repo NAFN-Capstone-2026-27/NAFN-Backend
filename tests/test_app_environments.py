@@ -52,37 +52,48 @@ class AppEnvironmentTests(unittest.TestCase):
             }
             return stacks, templates
 
-    def test_each_environment_synthesizes_data_and_primary_api_stacks(self):
-        for name, account, domain_name in (
-            ("dev", "463735866782", "dev.nafn.us"),
-            ("staging", "689508754428", "staging.nafn.us"),
-            ("prod", "892077328991", "nafn.us"),
+    def test_each_environment_synthesizes_data_and_regional_api_stacks(self):
+        for name, account, domain_name, regions in (
+            (
+                "dev",
+                "463735866782",
+                "dev.nafn.us",
+                ["us-east-1", "us-east-2", "us-west-2"],
+            ),
+            ("staging", "689508754428", "staging.nafn.us", ["us-east-1"]),
+            ("prod", "892077328991", "nafn.us", ["us-east-1"]),
         ):
             with self.subTest(environment=name):
                 stacks, templates = self.synthesize(name)
+                api_stacks = {f"NAFN-Api-{region}": region for region in regions}
                 self.assertEqual(
                     set(stacks),
-                    {
-                        "NAFN-Frontend",
-                        "NAFN-Data",
-                        "NAFN-Api-us-east-1",
-                        "NAFN-GitHubOidc",
-                    },
+                    {"NAFN-Frontend", "NAFN-Data", "NAFN-GitHubOidc", *api_stacks},
                 )
-                self.assertTrue(
-                    all(
-                        a["environment"] == f"aws://{account}/us-east-1"
-                        for a in stacks.values()
+                for stack, artifact in stacks.items():
+                    region = api_stacks.get(stack, "us-east-1")
+                    self.assertEqual(
+                        artifact["environment"], f"aws://{account}/{region}"
                     )
-                )
-                self.assertIn("NAFN-Data", stacks["NAFN-Api-us-east-1"]["dependencies"])
-                self.assert_api_domains(templates["NAFN-Api-us-east-1"], domain_name)
-                api = templates["NAFN-Api-us-east-1"]["Resources"]["NafnApi5CAE70CD"]
-                cors = api["Properties"]["CorsConfiguration"]
-                self.assertEqual(cors["AllowOrigins"], ["*"])
-                self.assertEqual(
-                    set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"}
-                )
+                for stack, region in api_stacks.items():
+                    template = templates[stack]
+                    self.assertIn("NAFN-Data", stacks[stack]["dependencies"])
+                    self.assert_api_domains(template, domain_name, region)
+                    # Only a multi-region environment has somewhere to fail over to.
+                    Template.from_json(template).resource_count_is(
+                        "AWS::Route53::HealthCheck", 1 if len(regions) > 1 else 0
+                    )
+                    api = template["Resources"]["NafnApi5CAE70CD"]
+                    cors = api["Properties"]["CorsConfiguration"]
+                    self.assertEqual(cors["AllowOrigins"], ["*"])
+                    self.assertEqual(
+                        set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"}
+                    )
+                for table in templates["NAFN-Data"]["Resources"].values():
+                    self.assertEqual(
+                        {r["Region"] for r in table["Properties"]["Replicas"]},
+                        set(regions),
+                    )
 
     def test_secondary_regions_stop_synthesis(self):
         invalid = "secondary_regions must be empty or list two regions"
@@ -170,9 +181,9 @@ class AppEnvironmentTests(unittest.TestCase):
             },
         )
 
-    def assert_api_domains(self, template, domain_name):
+    def assert_api_domains(self, template, domain_name, region):
         shared = f"api.{domain_name}"
-        regional = f"api-us-east-1.{domain_name}"
+        regional = f"api-{region}.{domain_name}"
         assertions = Template.from_json(template)
         assertions.has_resource_properties(
             "AWS::CertificateManager::Certificate",
@@ -194,8 +205,8 @@ class AppEnvironmentTests(unittest.TestCase):
             {
                 "Name": f"{shared}.",
                 "Type": "A",
-                "Region": "us-east-1",
-                "SetIdentifier": "us-east-1",
+                "Region": region,
+                "SetIdentifier": region,
             },
         )
         assertions.has_resource_properties(
