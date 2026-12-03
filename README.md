@@ -17,7 +17,7 @@ AWS CDK (Python) infrastructure for NAFN.
   - The tables are kept if the stack is deleted. Outputs `PartnersTableName`, `ResourcesTableName`, and `PartnerEinReservationsTableName`
 - **NafnApiStack** (`NAFNBackend/BackendInfrastructure/api_stack.py`, stack `<project_name>-Api-<region>`) serves the API in one region:
   - An HTTP API with GET and POST routes for `/partners` and `/resources`, backed by Lambda functions that use the data stack's tables in the same region, found by name
-  - A `GET /health` route that returns 200 when the region can make a strongly consistent read of its partners table and 503 when it cannot. It has its own throttle (5 requests/second, burst 10) so other routes' traffic cannot crowd it out. It is meant for Route 53 health checks
+  - A `GET /health` route that returns 200 when the region can make a strongly consistent read of its partners table and 503 when it cannot. It is meant for Route 53 health checks
   - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`), with a Route 53 latency alias record identified by the region, so other regions can later add their own
   - A second custom domain at `api-<region>.<domain_name>` (for example `api-us-east-1.dev.nafn.us`) with a plain alias record, so health checks and tests can reach one region directly
   - A DNS-validated regional ACM certificate covering both hostnames

@@ -253,24 +253,6 @@ class ApiStackTests(unittest.TestCase):
                     {"Fn::Join": ["", ["integrations/", {"Ref": integrations[0]}]]},
                 )
 
-    def test_health_route_has_its_own_throttle(self):
-        stage = self.resource(self.stack.api_stage)
-        self.assertEqual(
-            stage["Properties"]["RouteSettings"],
-            {"GET /health": {"ThrottlingRateLimit": 5, "ThrottlingBurstLimit": 10}},
-        )
-        self.assertEqual(
-            stage["Properties"]["DefaultRouteSettings"],
-            {"ThrottlingRateLimit": 10, "ThrottlingBurstLimit": 20},
-        )
-        route_id = next(
-            key
-            for key, r in self.template["Resources"].items()
-            if r["Type"] == "AWS::ApiGatewayV2::Route"
-            and r["Properties"]["RouteKey"] == "GET /health"
-        )
-        self.assertIn(route_id, stage["DependsOn"])
-
     def test_certificate_covers_shared_and_regional_hostnames(self):
         Template.from_json(self.template).has_resource_properties(
             "AWS::CertificateManager::Certificate",

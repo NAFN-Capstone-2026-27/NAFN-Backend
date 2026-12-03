@@ -179,16 +179,13 @@ class NafnApiStack(Stack):
         )
         self.resources_table.grant(self.list_resources_function, "dynamodb:Scan")
 
-        # Route 53 health checks will call this in every region. It has its own
-        # throttle so traffic on other routes cannot crowd it out, and so floods
-        # of health requests stay cheap.
+        # Route 53 health checks will call this in every region.
         self.health_function = self._route(
             "NafnHealth",
             "health.handler",
             apigw.HttpMethod.GET,
             "/health",
             {"PARTNERS_TABLE_NAME": PARTNERS_TABLE_NAME},
-            throttle=(5, 10),
         )
         self.partners_table.grant(self.health_function, "dynamodb:GetItem")
 
@@ -214,12 +211,8 @@ class NafnApiStack(Stack):
         )
         return domain
 
-    def _route(self, name, handler, method, path, environment, throttle=None):
-        """Create a Lambda handler and route `method path` on the API to it.
-
-        `throttle` is an optional (rate, burst) limit that replaces the stage's
-        default for this route.
-        """
+    def _route(self, name, handler, method, path, environment):
+        """Create a Lambda handler and route `method path` on the API to it."""
         function = lambda_.Function(
             self,
             f"{name}Function",
@@ -237,20 +230,11 @@ class NafnApiStack(Stack):
                 removal_policy=RemovalPolicy.DESTROY,
             ),
         )
-        (route,) = self.api.add_routes(
+        self.api.add_routes(
             path=path,
             methods=[method],
             integration=integrations.HttpLambdaIntegration(
                 f"{name}Integration", function
             ),
         )
-        if throttle:
-            rate, burst = throttle
-            stage = self.api_stage.node.default_child
-            stage.add_property_override(
-                f"RouteSettings.{method.value} {path}",
-                {"ThrottlingRateLimit": rate, "ThrottlingBurstLimit": burst},
-            )
-            # The stage can only configure a route that already exists.
-            stage.node.add_dependency(route)
         return function
