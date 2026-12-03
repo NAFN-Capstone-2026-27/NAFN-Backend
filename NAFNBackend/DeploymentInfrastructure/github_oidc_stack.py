@@ -25,6 +25,7 @@ class GitHubOidcStack(Stack):
         frontend_github_oidc_subject: str | None = None,
         frontend_preview_github_oidc_subject: str | None = None,
         cdk_deploy_github_oidc_subject: str | None = None,
+        deploy_regions: list[str] | None = None,
     ) -> None:
         super().__init__(scope, construct_id, env=env)
 
@@ -101,7 +102,8 @@ class GitHubOidcStack(Stack):
                     resources=[
                         f"arn:{self.partition}:iam::{self.account}:role/"
                         f"cdk-{CDK_BOOTSTRAP_QUALIFIER}-{purpose}-role-"
-                        f"{self.account}-{self.region}"
+                        f"{self.account}-{region}"
+                        for region in deploy_regions or [self.region]
                         for purpose in ("deploy", "file-publishing", "lookup")
                     ],
                 )

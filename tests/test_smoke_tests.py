@@ -115,7 +115,9 @@ class SmokeTests(unittest.TestCase):
         }
         with (
             patch.object(
-                smoke, "stack_outputs", side_effect=lambda _, name: outputs[name]
+                smoke,
+                "stack_outputs",
+                side_effect=lambda _, name, region: outputs[name],
             ) as stack_outputs,
             patch.object(smoke, "request") as request,
         ):
@@ -123,8 +125,8 @@ class SmokeTests(unittest.TestCase):
                 smoke.run_checks(self.session, self.config)
             request.assert_not_called()
         self.assertEqual(
-            [c.args[1] for c in stack_outputs.call_args_list],
-            ["Demo-Data", "Demo-Api-us-east-1"],
+            [c.args[1:] for c in stack_outputs.call_args_list],
+            [("Demo-Data", "us-east-1"), ("Demo-Api-us-east-1", "us-east-1")],
         )
 
     def test_unexpected_api_endpoint_stops_before_requests(self):
@@ -175,18 +177,31 @@ class SmokeTests(unittest.TestCase):
     def exercise_backend(
         self,
         *,
-        health=(200, {"status": "ok", "region": "us-east-1"}),
+        secondary_regions=(),
+        unhealthy_region=None,
+        health_body=None,
         unexpected_create_status=False,
         fail_listing=False,
         cleanup_failure=False,
         stale_listings=0,
     ):
-        outputs = {
-            "ApiUrl": "https://api.dev.example.org",
-            "RegionalApiUrl": "https://api-us-east-1.dev.example.org",
-            "PartnersTableName": "partners",
-            "ResourcesTableName": "resources",
-        }
+        self.config["secondary_regions"] = list(secondary_regions)
+        regions = [self.config["primary_region"], *secondary_regions]
+
+        def stack_outputs(_, name, region):
+            if name == "Demo-Data":
+                self.assertEqual(region, "us-east-1")
+                return {
+                    "PartnersTableName": "partners",
+                    "ResourcesTableName": "resources",
+                }
+            self.assertEqual(name, f"Demo-Api-{region}")
+            return {
+                "ApiUrl": "https://api.dev.example.org",
+                "RegionalApiUrl": f"https://api-{region}.dev.example.org",
+            }
+
+        self.requested_hosts = []
         records = {"partners": [], "resources": []}
         deleted = []
         self.listing_calls = {"partners": 0, "resources": 0}
@@ -213,13 +228,18 @@ class SmokeTests(unittest.TestCase):
             table.delete_item.side_effect = delete
 
         def request(method, url, payload=None):
-            if url == "https://api-us-east-1.dev.example.org/health":
+            host, path = url.removeprefix("https://").split("/", 1)
+            self.requested_hosts.append(host)
+            if path == "health":
                 self.assertEqual(method, "GET")
-                return health
-            name = {
-                "https://api.dev.example.org/partners": "partners",
-                "https://api.dev.example.org/resources": "resources",
-            }[url]
+                if host == "api.dev.example.org":
+                    return 200, {"status": "ok", "region": regions[-1]}
+                region = host.removeprefix("api-").removesuffix(".dev.example.org")
+                if region == unhealthy_region:
+                    return 503, {"status": "unavailable", "region": region}
+                return 200, health_body or {"status": "ok", "region": region}
+            self.assertIn(host, [f"api-{r}.dev.example.org" for r in regions])
+            name = path
             if method == "GET":
                 if fail_listing:
                     raise OSError("HTTP unavailable")
@@ -230,7 +250,7 @@ class SmokeTests(unittest.TestCase):
             key = "partnerId" if name == "partners" else "resourceId"
             if name == "resources":
                 self.assertEqual(
-                    payload["partnerId"], records["partners"][0]["partnerId"]
+                    payload["partnerId"], records["partners"][-1]["partnerId"]
                 )
             item = {
                 **payload,
@@ -242,7 +262,7 @@ class SmokeTests(unittest.TestCase):
             return status, item.copy()
 
         with (
-            patch.object(smoke, "stack_outputs", return_value=outputs),
+            patch.object(smoke, "stack_outputs", side_effect=stack_outputs),
             patch.object(smoke, "request", side_effect=request),
             patch.object(smoke.time, "sleep") as sleep,
         ):
@@ -258,7 +278,7 @@ class SmokeTests(unittest.TestCase):
             [name for name, _, _ in deleted],
             ["resources", "partners"],
         )
-        self.assertIn("5/5 checks passed", self.output.getvalue())
+        self.assertIn("6/6 checks passed", self.output.getvalue())
 
     def test_listing_is_polled_until_a_lagging_read_includes_new_records(self):
         result, records, _ = self.exercise_backend(stale_listings=2)
@@ -266,7 +286,7 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(self.listing_calls, {"partners": 3, "resources": 3})
         self.assertEqual(self.sleep.call_count, 4)
         self.assertEqual(records, {"partners": [], "resources": []})
-        self.assertIn("5/5 checks passed", self.output.getvalue())
+        self.assertIn("6/6 checks passed", self.output.getvalue())
 
     def test_listing_that_never_includes_new_records_fails_and_cleans_up(self):
         result, records, _ = self.exercise_backend(stale_listings=smoke.LIST_ATTEMPTS)
@@ -276,21 +296,45 @@ class SmokeTests(unittest.TestCase):
             {"partners": smoke.LIST_ATTEMPTS, "resources": smoke.LIST_ATTEMPTS},
         )
         self.assertEqual(records, {"partners": [], "resources": []})
-        self.assertIn("3/5 checks passed", self.output.getvalue())
+        self.assertIn("4/6 checks passed", self.output.getvalue())
 
     def test_unhealthy_region_fails_but_still_runs_and_cleans_up(self):
-        for health in (
-            (503, {"status": "unavailable", "region": "us-east-1"}),
-            (200, {"status": "ok", "region": "us-west-2"}),
-            (404, {"message": "Not Found"}),
+        for case in (
+            {"unhealthy_region": "us-east-1"},
+            {"health_body": {"status": "ok", "region": "us-west-2"}},
+            {"health_body": {"message": "Not Found"}},
         ):
-            with self.subTest(health=health):
+            with self.subTest(**case):
                 self.output.seek(0)
                 self.output.truncate()
-                result, records, _ = self.exercise_backend(health=health)
+                result, records, _ = self.exercise_backend(**case)
                 self.assertEqual(result, 1)
                 self.assertEqual(records, {"partners": [], "resources": []})
-                self.assertIn("4/5 checks passed", self.output.getvalue())
+                self.assertIn("5/6 checks passed", self.output.getvalue())
+
+    def test_every_region_is_tested_through_its_own_hostname(self):
+        regions = ["us-east-1", "us-east-2", "us-west-2"]
+        result, records, deleted = self.exercise_backend(secondary_regions=regions[1:])
+        self.assertEqual(result, 0)
+        self.assertIn("16/16 checks passed", self.output.getvalue())
+        self.assertEqual(records, {"partners": [], "resources": []})
+        self.assertEqual(len(deleted), 6)
+        hosts = [f"api-{region}.dev.example.org" for region in regions]
+        # Each region gets health, two creates, and two lists; the shared
+        # hostname is checked last.
+        self.assertEqual(
+            self.requested_hosts,
+            [host for host in hosts for _ in range(5)] + ["api.dev.example.org"],
+        )
+
+    def test_one_unhealthy_region_does_not_stop_the_others(self):
+        result, records, _ = self.exercise_backend(
+            secondary_regions=["us-east-2", "us-west-2"],
+            unhealthy_region="us-east-2",
+        )
+        self.assertEqual(result, 1)
+        self.assertIn("15/16 checks passed", self.output.getvalue())
+        self.assertEqual(records, {"partners": [], "resources": []})
 
     def test_create_with_unexpected_status_is_also_cleaned_up(self):
         result, records, deleted = self.exercise_backend(unexpected_create_status=True)

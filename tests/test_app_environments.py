@@ -87,7 +87,6 @@ class AppEnvironmentTests(unittest.TestCase):
     def test_secondary_regions_stop_synthesis(self):
         invalid = "secondary_regions must be empty or list two regions"
         cases = (
-            (["us-east-2", "us-west-2"], "Multi-region deployment is not implemented"),
             (["us-east-2"], invalid),
             (["us-east-2", "us-west-2", "us-west-1"], invalid),
             (["us-east-2", "us-east-2"], invalid),
@@ -103,6 +102,73 @@ class AppEnvironmentTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse((Path(out) / "manifest.json").exists())
+
+    def test_secondary_regions_add_replicas_and_an_api_stack_per_region(self):
+        regions = ["us-east-1", "us-east-2", "us-west-2"]
+        dev = {**self.config["dev"], "secondary_regions": regions[1:]}
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_app("dev", {"dev": dev}, directory).check_returncode()
+            root = Path(directory)
+            manifest = json.loads((root / "manifest.json").read_text())
+            stacks = {
+                name: artifact
+                for name, artifact in manifest["artifacts"].items()
+                if artifact["type"] == "aws:cloudformation:stack"
+            }
+            templates = {
+                name: json.loads(
+                    (root / artifact["properties"]["templateFile"]).read_text()
+                )
+                for name, artifact in stacks.items()
+            }
+        api_stacks = [f"NAFN-Api-{region}" for region in regions]
+        self.assertEqual(
+            set(stacks), {"NAFN-Frontend", "NAFN-Data", "NAFN-GitHubOidc", *api_stacks}
+        )
+        for region in regions:
+            name = f"NAFN-Api-{region}"
+            with self.subTest(stack=name):
+                self.assertEqual(
+                    stacks[name]["environment"], f"aws://463735866782/{region}"
+                )
+                checks = [
+                    r["Properties"]["HealthCheckConfig"]
+                    for r in templates[name]["Resources"].values()
+                    if r["Type"] == "AWS::Route53::HealthCheck"
+                ]
+                self.assertEqual(
+                    [c["FullyQualifiedDomainName"] for c in checks],
+                    [f"api-{region}.dev.nafn.us"],
+                )
+        for name in api_stacks:
+            self.assertEqual(
+                {d for d in stacks[name]["dependencies"] if not d.endswith(".assets")},
+                {"NAFN-Data"},
+            )
+        for table in templates["NAFN-Data"]["Resources"].values():
+            props = table["Properties"]
+            self.assertEqual(props["MultiRegionConsistency"], "STRONG")
+            self.assertEqual({r["Region"] for r in props["Replicas"]}, set(regions))
+        statements = [
+            statement
+            for r in templates["NAFN-GitHubOidc"]["Resources"].values()
+            if r["Type"] == "AWS::IAM::Policy"
+            for statement in r["Properties"]["PolicyDocument"]["Statement"]
+            if statement["Action"] == "sts:AssumeRole"
+        ]
+        self.assertEqual(len(statements), 1)
+        roles = {
+            part["Fn::Join"][1][2].rsplit(":role/", 1)[1]
+            for part in statements[0]["Resource"]
+        }
+        self.assertEqual(
+            roles,
+            {
+                f"cdk-hnb659fds-{purpose}-role-463735866782-{region}"
+                for region in regions
+                for purpose in ("deploy", "file-publishing", "lookup")
+            },
+        )
 
     def assert_api_domains(self, template, domain_name):
         shared = f"api.{domain_name}"
