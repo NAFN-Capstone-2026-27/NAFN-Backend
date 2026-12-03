@@ -11,12 +11,16 @@ AWS CDK (Python) infrastructure for NAFN.
   - An existing ACM certificate from the environment's `certificate_arn`; the dev certificate also covers preview subdomains
   - A CloudFront Function for React deep links in every environment and PR subdomain routing where previews are enabled
   - Outputs `S3FrontendBucket`
-- **NafnBackendStack** (`NAFNBackend/BackendInfrastructure/nafn_backend_stack.py`) stores partner organizations and resources:
-  - DynamoDB tables keyed by generated `partnerId` and `resourceId` UUIDs
-  - An EIN reservations table keyed by `ein`, which holds one item per claimed EIN. Partner creation conditionally claims the EIN here before writing the partner; claims are never released automatically
-  - An HTTP API with GET and POST routes for `/partners` and `/resources`, backed by Lambda functions
-  - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`), with a DNS-validated regional ACM certificate and Route 53 alias record
-  - `ApiUrl` returns the custom HTTPS API address; API outputs include `ApiUrl`, `PartnersTableName`, `ResourcesTableName`, and `PartnerEinReservationsTableName`
+- **NafnDataStack** (`NAFNBackend/BackendInfrastructure/data_stack.py`, stack `<project_name>-Data`) stores partner organizations and resources:
+  - DynamoDB tables with fixed names (`NAFN-Partners`, `NAFN-Resources`), keyed by generated `partnerId` and `resourceId` UUIDs
+  - An EIN reservations table (`NAFN-PartnerEinReservations`) keyed by `ein`, which holds one item per claimed EIN. Partner creation conditionally claims the EIN here before writing the partner; claims are never released automatically
+  - The tables are kept if the stack is deleted. Outputs `PartnersTableName`, `ResourcesTableName`, and `PartnerEinReservationsTableName`
+- **NafnApiStack** (`NAFNBackend/BackendInfrastructure/api_stack.py`, stack `<project_name>-Api-<region>`) serves the API in one region:
+  - An HTTP API with GET and POST routes for `/partners` and `/resources`, backed by Lambda functions that use the data stack's tables in the same region, found by name
+  - A custom API domain at `api.<domain_name>` (for example `api.dev.nafn.us`) with a DNS-validated regional ACM certificate
+  - A Route 53 latency alias record for `api.<domain_name>`, identified by the region, so other regions can later add their own
+  - Outputs `ApiUrl`, the custom HTTPS API address
+  - Deploys after the data stack
 - **GitHubOidcStack** (`NAFNBackend/DeploymentInfrastructure/github_oidc_stack.py`) lets GitHub Actions deploy to the account:
   - The account's GitHub OIDC provider (an account can only have one, so every deploy role shares it)
   - A staging and prod frontend deployment role, restricted to `frontend_github_oidc_subject`, that can upload to and delete from the website bucket
@@ -33,8 +37,29 @@ verify a reservation for every EIN already in the partners table. Key each
 backfilled reservation by the normalized `ein`, include the existing
 `partnerId`, and omit `requestId`. The API uses the reservations table to
 enforce EIN uniqueness.
-The tables are currently single-region. Splitting the data and API stacks and
-migrating populated tables to MRSC require a separate migration plan.
+The tables are currently single-region.
+
+## Moving from the NAFN-Backend stack
+
+Earlier versions kept the tables and API together in `NAFN-Backend`. That stack
+owns `api.<domain_name>`, so it must be deleted before the API stack can take
+the name, and its data must be copied into the data stack's tables. In each
+environment, run these steps from this revision with credentials for its
+account. The API is unavailable from step 3 until step 5 finishes, which also
+stops writes during the copy.
+
+1. `python migrate_tables.py --env <env> --dry-run` finds the old tables, checks
+   them against the `NAFN-Backend` outputs, and reports how many items each holds.
+2. `cdk deploy NAFN-Data -c env=<env>` creates the new, empty tables.
+3. `aws cloudformation delete-stack --stack-name NAFN-Backend`, then
+   `aws cloudformation wait stack-delete-complete --stack-name NAFN-Backend`.
+   The old tables are kept.
+4. `python migrate_tables.py --env <env>` copies every item and verifies both
+   sides match. It is safe to rerun.
+5. Deploy the API: `cdk deploy --all -c env=<env>`, or the environment's workflow.
+   Merging to `main` deploys staging, so complete steps 1-4 in staging first.
+
+After checking the API, the old tables can be deleted by hand.
 
 ## Prerequisites
 

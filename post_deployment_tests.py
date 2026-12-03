@@ -47,11 +47,15 @@ def main():
 
 
 def run_checks(session, config):
-    outputs = stack_outputs(session, f"{config['project_name']}-Backend")
+    project = config["project_name"]
+    outputs = {
+        **stack_outputs(session, f"{project}-Data"),
+        **stack_outputs(session, f"{project}-Api-{config['primary_region']}"),
+    }
     required = {"ApiUrl", "PartnersTableName", "ResourcesTableName"}
     if not required.issubset(outputs):
         raise ValueError(
-            "Deploy the new backend first: required table/API outputs are missing."
+            "Deploy the data and API stacks first: required table/API outputs are missing."
         )
     base_url = outputs["ApiUrl"].removesuffix("/")
     expected_url = f"https://api.{config['domain_name']}"
