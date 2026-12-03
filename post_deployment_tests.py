@@ -48,11 +48,12 @@ def main():
 
 def run_checks(session, config):
     project = config["project_name"]
+    region = config["primary_region"]
     outputs = {
         **stack_outputs(session, f"{project}-Data"),
-        **stack_outputs(session, f"{project}-Api-{config['primary_region']}"),
+        **stack_outputs(session, f"{project}-Api-{region}"),
     }
-    required = {"ApiUrl", "PartnersTableName", "ResourcesTableName"}
+    required = {"ApiUrl", "RegionalApiUrl", "PartnersTableName", "ResourcesTableName"}
     if not required.issubset(outputs):
         raise ValueError(
             "Deploy the data and API stacks first: required table/API outputs are missing."
@@ -61,6 +62,12 @@ def run_checks(session, config):
     expected_url = f"https://api.{config['domain_name']}"
     if base_url != expected_url:
         raise ValueError(f"ApiUrl must match the environment's API URL: {expected_url}")
+    regional_url = outputs["RegionalApiUrl"].removesuffix("/")
+    expected_regional_url = f"https://api-{region}.{config['domain_name']}"
+    if regional_url != expected_regional_url:
+        raise ValueError(
+            f"RegionalApiUrl must match the region's API URL: {expected_regional_url}"
+        )
     db = session.resource("dynamodb")
     partners_table = db.Table(outputs["PartnersTableName"])
     resources_table = db.Table(outputs["ResourcesTableName"])
@@ -91,6 +98,16 @@ def run_checks(session, config):
             return status, body, identifier
         return status, body, None
 
+    status, body = request("GET", f"{regional_url}/health")
+    results = [
+        check(
+            f"Health check in {region}",
+            status == 200 and body == {"status": "ok", "region": region},
+            status,
+            body,
+        )
+    ]
+
     try:
         status, body, partner_id = post(
             partners_url, partner, partners_table, "partnerId"
@@ -101,9 +118,9 @@ def run_checks(session, config):
             status,
             body,
         )
+        results.append(partner_created)
         if not partner_created:
             return 1
-        results = [partner_created]
 
         status, body, found = list_until_found(
             partners_url,

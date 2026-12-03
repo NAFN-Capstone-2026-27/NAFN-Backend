@@ -30,6 +30,8 @@ class NafnApiStack(Stack):
 
     The shared hostname `api.<domain_name>` is a Route 53 latency record whose
     set identifier is this stack's region, so other regions can add their own.
+    `api-<region>.<domain_name>` always reaches this region, so health checks
+    and tests can target one region regardless of latency routing.
     """
 
     def __init__(
@@ -74,13 +76,14 @@ class NafnApiStack(Stack):
             create_default_stage=False,
         )
         # The endpoint is public, so cap request rates to limit abuse and cost.
-        api_stage = self.api.add_stage(
+        self.api_stage = self.api.add_stage(
             "NafnApiDefaultStage",
             stage_name="$default",
             auto_deploy=True,
             throttle=apigw.ThrottleSettings(rate_limit=10, burst_limit=20),
         )
         self.api_domain_name = f"api.{domain_name}"
+        self.regional_api_domain_name = f"api-{self.region}.{domain_name}"
         hosted_zone = route53.HostedZone.from_hosted_zone_attributes(
             self,
             "ApiHostedZone",
@@ -91,21 +94,10 @@ class NafnApiStack(Stack):
             self,
             "ApiCertificate",
             domain_name=self.api_domain_name,
+            subject_alternative_names=[self.regional_api_domain_name],
             validation=acm.CertificateValidation.from_dns(hosted_zone),
         )
-        api_domain = apigw.DomainName(
-            self,
-            "ApiDomainName",
-            domain_name=self.api_domain_name,
-            certificate=certificate,
-        )
-        apigw.ApiMapping(
-            self,
-            "ApiDomainMapping",
-            api=self.api,
-            domain_name=api_domain,
-            stage=api_stage,
-        )
+        api_domain = self._domain("ApiDomain", self.api_domain_name, certificate)
         route53.ARecord(
             self,
             "ApiLatencyRecord",
@@ -116,6 +108,21 @@ class NafnApiStack(Stack):
             target=route53.RecordTarget.from_alias(
                 route53_targets.ApiGatewayv2DomainProperties(
                     api_domain.regional_domain_name, api_domain.regional_hosted_zone_id
+                )
+            ),
+        )
+        regional_domain = self._domain(
+            "RegionalApiDomain", self.regional_api_domain_name, certificate
+        )
+        route53.ARecord(
+            self,
+            "RegionalApiRecord",
+            zone=hosted_zone,
+            record_name=f"{self.regional_api_domain_name}.",
+            target=route53.RecordTarget.from_alias(
+                route53_targets.ApiGatewayv2DomainProperties(
+                    regional_domain.regional_domain_name,
+                    regional_domain.regional_hosted_zone_id,
                 )
             ),
         )
@@ -172,7 +179,37 @@ class NafnApiStack(Stack):
         )
         self.resources_table.grant(self.list_resources_function, "dynamodb:Scan")
 
+        # Route 53 health checks will call this in every region.
+        self.health_function = self._route(
+            "NafnHealth",
+            "health.handler",
+            apigw.HttpMethod.GET,
+            "/health",
+            {"PARTNERS_TABLE_NAME": PARTNERS_TABLE_NAME},
+        )
+        self.partners_table.grant(self.health_function, "dynamodb:GetItem")
+
         CfnOutput(self, "ApiUrl", value=f"https://{self.api_domain_name}")
+        CfnOutput(
+            self, "RegionalApiUrl", value=f"https://{self.regional_api_domain_name}"
+        )
+
+    def _domain(self, construct_id, domain_name, certificate):
+        """Serve the API's default stage at a custom domain name."""
+        domain = apigw.DomainName(
+            self,
+            f"{construct_id}Name",
+            domain_name=domain_name,
+            certificate=certificate,
+        )
+        apigw.ApiMapping(
+            self,
+            f"{construct_id}Mapping",
+            api=self.api,
+            domain_name=domain,
+            stage=self.api_stage,
+        )
+        return domain
 
     def _route(self, name, handler, method, path, environment):
         """Create a Lambda handler and route `method path` on the API to it."""

@@ -156,6 +156,7 @@ class ApiStackTests(unittest.TestCase):
             self.stack.list_resources_function: {
                 "RESOURCES_TABLE_NAME": RESOURCES_TABLE_NAME
             },
+            self.stack.health_function: {"PARTNERS_TABLE_NAME": PARTNERS_TABLE_NAME},
         }
         for function, variables in expected.items():
             with self.subTest(function=function.node.id):
@@ -207,6 +208,13 @@ class ApiStackTests(unittest.TestCase):
                     "Resource": self.table_arn(RESOURCES_TABLE_NAME),
                 },
             ],
+            self.stack.health_function: [
+                {
+                    "Effect": "Allow",
+                    "Action": "dynamodb:GetItem",
+                    "Resource": self.table_arn(PARTNERS_TABLE_NAME),
+                },
+            ],
         }
         for function, statements in expected.items():
             with self.subTest(function=function.node.id):
@@ -224,6 +232,7 @@ class ApiStackTests(unittest.TestCase):
             "GET /partners": self.stack.list_partners_function,
             "POST /resources": self.stack.create_resource_function,
             "GET /resources": self.stack.list_resources_function,
+            "GET /health": self.stack.health_function,
         }
         self.assertEqual(set(routes), set(expected))
         api_ref = {"Ref": self.stack.get_logical_id(self.stack.api.node.default_child)}
@@ -244,32 +253,63 @@ class ApiStackTests(unittest.TestCase):
                     {"Fn::Join": ["", ["integrations/", {"Ref": integrations[0]}]]},
                 )
 
-    def test_shared_hostname_is_a_latency_record_for_this_region(self):
-        assertions = Template.from_json(self.template)
-        assertions.has_resource_properties(
+    def test_certificate_covers_shared_and_regional_hostnames(self):
+        Template.from_json(self.template).has_resource_properties(
             "AWS::CertificateManager::Certificate",
-            {"DomainName": "api.example.com", "ValidationMethod": "DNS"},
+            {
+                "DomainName": "api.example.com",
+                "SubjectAlternativeNames": ["api-us-east-2.example.com"],
+                "ValidationMethod": "DNS",
+            },
         )
-        records = [
-            r["Properties"]
+
+    def test_hostnames_route_to_this_regions_api(self):
+        records = {
+            r["Properties"]["Name"]: r["Properties"]
             for r in self.template["Resources"].values()
             if r["Type"] == "AWS::Route53::RecordSet"
-        ]
-        self.assertEqual(len(records), 1)
-        record = records[0]
-        self.assertEqual(record["Name"], "api.example.com.")
-        self.assertEqual(record["Type"], "A")
-        self.assertEqual(record["Region"], "us-east-2")
-        self.assertEqual(record["SetIdentifier"], "us-east-2")
-        domain_id = self.stack.get_logical_id(
-            self.stack.node.find_child("ApiDomainName").node.default_child
-        )
+        }
         self.assertEqual(
-            record["AliasTarget"]["DNSName"],
-            {"Fn::GetAtt": [domain_id, "RegionalDomainName"]},
+            set(records), {"api.example.com.", "api-us-east-2.example.com."}
         )
+        shared = records["api.example.com."]
+        self.assertEqual(shared["Region"], "us-east-2")
+        self.assertEqual(shared["SetIdentifier"], "us-east-2")
+        # The regional hostname always answers with this region.
+        regional = records["api-us-east-2.example.com."]
+        self.assertNotIn("Region", regional)
+        self.assertNotIn("SetIdentifier", regional)
+
+        api_ref = {"Ref": self.stack.get_logical_id(self.stack.api.node.default_child)}
+        for hostname, construct_id in (
+            ("api.example.com", "ApiDomain"),
+            ("api-us-east-2.example.com", "RegionalApiDomain"),
+        ):
+            with self.subTest(hostname=hostname):
+                record = records[f"{hostname}."]
+                self.assertEqual(record["Type"], "A")
+                domain = self.stack.node.find_child(f"{construct_id}Name")
+                domain_id = self.stack.get_logical_id(domain.node.default_child)
+                self.assertEqual(
+                    self.template["Resources"][domain_id]["Properties"]["DomainName"],
+                    hostname,
+                )
+                self.assertEqual(
+                    record["AliasTarget"]["DNSName"],
+                    {"Fn::GetAtt": [domain_id, "RegionalDomainName"]},
+                )
+                mapping = self.resource(
+                    self.stack.node.find_child(f"{construct_id}Mapping")
+                )["Properties"]
+                self.assertEqual(mapping["DomainName"], {"Ref": domain_id})
+                self.assertEqual(mapping["ApiId"], api_ref)
+                self.assertEqual(mapping["Stage"], "$default")
+
+    def test_outputs_report_shared_and_regional_urls(self):
+        outputs = self.template["Outputs"]
+        self.assertEqual(outputs["ApiUrl"]["Value"], "https://api.example.com")
         self.assertEqual(
-            self.template["Outputs"]["ApiUrl"]["Value"], "https://api.example.com"
+            outputs["RegionalApiUrl"]["Value"], "https://api-us-east-2.example.com"
         )
 
 

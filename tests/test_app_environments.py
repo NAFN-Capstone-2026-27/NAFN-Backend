@@ -53,10 +53,10 @@ class AppEnvironmentTests(unittest.TestCase):
             return stacks, templates
 
     def test_each_environment_synthesizes_data_and_primary_api_stacks(self):
-        for name, account, domain in (
-            ("dev", "463735866782", "api.dev.nafn.us"),
-            ("staging", "689508754428", "api.staging.nafn.us"),
-            ("prod", "892077328991", "api.nafn.us"),
+        for name, account, domain_name in (
+            ("dev", "463735866782", "dev.nafn.us"),
+            ("staging", "689508754428", "staging.nafn.us"),
+            ("prod", "892077328991", "nafn.us"),
         ):
             with self.subTest(environment=name):
                 stacks, templates = self.synthesize(name)
@@ -76,7 +76,7 @@ class AppEnvironmentTests(unittest.TestCase):
                     )
                 )
                 self.assertIn("NAFN-Data", stacks["NAFN-Api-us-east-1"]["dependencies"])
-                self.assert_api_domain(templates["NAFN-Api-us-east-1"], domain)
+                self.assert_api_domains(templates["NAFN-Api-us-east-1"], domain_name)
                 api = templates["NAFN-Api-us-east-1"]["Resources"]["NafnApi5CAE70CD"]
                 cors = api["Properties"]["CorsConfiguration"]
                 self.assertEqual(cors["AllowOrigins"], ["*"])
@@ -104,29 +104,40 @@ class AppEnvironmentTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertFalse((Path(out) / "manifest.json").exists())
 
-    def assert_api_domain(self, template, domain):
+    def assert_api_domains(self, template, domain_name):
+        shared = f"api.{domain_name}"
+        regional = f"api-us-east-1.{domain_name}"
         assertions = Template.from_json(template)
         assertions.has_resource_properties(
             "AWS::CertificateManager::Certificate",
-            {"DomainName": domain, "ValidationMethod": "DNS"},
+            {
+                "DomainName": shared,
+                "SubjectAlternativeNames": [regional],
+                "ValidationMethod": "DNS",
+            },
         )
-        assertions.has_resource_properties(
-            "AWS::ApiGatewayV2::DomainName", {"DomainName": domain}
-        )
-        assertions.has_resource_properties(
-            "AWS::ApiGatewayV2::ApiMapping",
-            {"ApiId": {"Ref": "NafnApi5CAE70CD"}},
+        for hostname in (shared, regional):
+            assertions.has_resource_properties(
+                "AWS::ApiGatewayV2::DomainName", {"DomainName": hostname}
+            )
+        assertions.resource_properties_count_is(
+            "AWS::ApiGatewayV2::ApiMapping", {"ApiId": {"Ref": "NafnApi5CAE70CD"}}, 2
         )
         assertions.has_resource_properties(
             "AWS::Route53::RecordSet",
             {
-                "Name": f"{domain}.",
+                "Name": f"{shared}.",
                 "Type": "A",
                 "Region": "us-east-1",
                 "SetIdentifier": "us-east-1",
             },
         )
-        self.assertEqual(template["Outputs"]["ApiUrl"]["Value"], f"https://{domain}")
+        assertions.has_resource_properties(
+            "AWS::Route53::RecordSet", {"Name": f"{regional}.", "Type": "A"}
+        )
+        outputs = template["Outputs"]
+        self.assertEqual(outputs["ApiUrl"]["Value"], f"https://{shared}")
+        self.assertEqual(outputs["RegionalApiUrl"]["Value"], f"https://{regional}")
 
 
 if __name__ == "__main__":
