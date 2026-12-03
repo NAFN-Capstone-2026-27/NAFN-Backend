@@ -10,7 +10,7 @@ already complete in that environment, unless its file says otherwise.
 | Rollout | Summary | Dev | Staging | Prod |
 | --- | --- | --- | --- | --- |
 | [001](001-multi-region.md) | Multi-region strongly consistent tables and regional APIs | ☐ | ☐ | ☐ |
-| [002](002-remove-nafn-backend.md) | Delete the old `NAFN-Backend` stack and its leftover tables | ☐ | ☐ | ☐ |
+| [002](002-remove-nafn-backend.md) | Delete the old `NAFN-Backend` stack's leftover tables | ☐ | ☐ | ☐ |
 
 ## Prod
 

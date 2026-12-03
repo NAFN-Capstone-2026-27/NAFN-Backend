@@ -1,27 +1,26 @@
 # 002: Remove NAFN-Backend
 
 **Requires:** `fa66900` (#39) or later on `main`, so that `NAFN-Data` and
-`NAFN-Api-<region>` have replaced `NAFN-Backend`. In prod, also rollout 001.
+`NAFN-Api-<region>` have replaced `NAFN-Backend`. In prod, also rollout 001,
+which deletes the old stack.
 
 #39 replaced the `NAFN-Backend` stack with `NAFN-Data` and `NAFN-Api-<region>`.
 The old stack retained its tables when it was deleted, so they remain under
 generated names such as `NAFN-Backend-NafnPartnersTable2A0C2F1B-ABC123`. Nothing
-uses them. In dev and staging the stack is already gone and only its tables are
-left. In prod the stack is still deployed.
+uses them.
 
 ## Status
 
 | Environment | Status | Date | Revision | Notes |
 | --- | --- | --- | --- | --- |
-| Dev | ☐ | | | Stack already deleted; tables remain |
-| Staging | ☐ | | | Stack already deleted; tables remain |
-| Prod | ☐ | | | Stack and empty tables remain |
+| Dev | ☐ | | | |
+| Staging | ☐ | | | |
+| Prod | ☐ | | | The tables are empty |
 
 ## Before you start
 
 - Dev and staging can do this at any time; it does not depend on rollout 001.
-- In prod, rollout 001 must be complete and the prod frontend must already use
-  `https://api.nafn.us`. Deleting the stack removes the old `execute-api` URL.
+- In prod, rollout 001 must be complete, so the old stack is already deleted.
 - In dev and staging, the data in these tables was already copied into the
   `NAFN-*` tables. Deleting them removes the last copy of the data as it was
   before that move.
@@ -31,11 +30,9 @@ left. In prod the stack is still deployed.
 This rollout has no deployment. Run the steps at any time once the conditions
 above are met, with `<profile>` the account's AWS profile.
 
-1. Prod only: delete the old stack and wait for it.
-   ```sh
-   aws cloudformation delete-stack --stack-name NAFN-Backend --profile <profile> --region us-east-1
-   aws cloudformation wait stack-delete-complete --stack-name NAFN-Backend --profile <profile> --region us-east-1
-   ```
+1. Check that the old stack is gone. This should report that `NAFN-Backend`
+   does not exist:
+   `aws cloudformation describe-stacks --stack-name NAFN-Backend --profile <profile> --region us-east-1`.
 2. List the leftover tables. Expect up to three, one each for partners,
    resources, and EIN reservations. Older versions may have fewer.
    ```sh
@@ -55,8 +52,6 @@ Never delete the `NAFN-Partners`, `NAFN-Resources`, or
 ## Verify
 
 - The list in step 2 comes back empty.
-- In prod, `aws cloudformation describe-stacks --stack-name NAFN-Backend` reports
-  that the stack does not exist.
 - The API still serves: `https://api.<domain_name>/partners` returns 200.
 
 ## If something fails

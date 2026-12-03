@@ -27,8 +27,8 @@ The regions are `us-east-1` (primary), `us-east-2`, and `us-west-2`.
   as MRSC from the start.
 - Replicas cannot be added or removed later. Changing the regions again means
   emptying the tables again.
-- Dev and staging lose their test data. Prod's API is unaffected until its
-  frontend switches to the new URL.
+- Dev and staging lose their test data. Prod's API is unavailable from step 4
+  of [Prod](#prod) until its frontend uses the new URL in step 7.
 
 ## Dev and staging
 
@@ -89,10 +89,10 @@ place. With `<profile>` the account's AWS profile (`NAFN-Development` or
 
 ## Prod
 
-Prod's old `NAFN-Backend` stack is still deployed. It serves an `execute-api`
-URL rather than `api.nafn.us`, and its tables are empty, so nothing needs to be
-copied and the new stacks deploy alongside it. With `NAFN-Production` as the
-profile:
+Prod's old `NAFN-Backend` stack is still deployed. Its tables are empty, so
+nothing needs to be copied. Every version since #26 owns `api.nafn.us`, which
+the new API stack needs, so the old stack is deleted before deploying. With
+`NAFN-Production` as the profile:
 
 ### Before deploying
 
@@ -104,18 +104,25 @@ profile:
 3. Merge a PR that sets prod's `secondary_regions` to `["us-east-2", "us-west-2"]`.
    This deploys staging, which does not change prod. Wait for that staging run
    to succeed and note its run ID.
+4. **Immediately before step 5**, delete the old stack and wait for it. This
+   takes the prod API down until step 7. Any tables it keeps are removed by
+   rollout 002.
+   ```sh
+   aws cloudformation delete-stack --stack-name NAFN-Backend --profile NAFN-Production --region us-east-1
+   aws cloudformation wait stack-delete-complete --stack-name NAFN-Backend --profile NAFN-Production --region us-east-1
+   ```
 
 ### Deploy
 
-4. Run **Promote backend to production** with the staging run ID from step 3.
+5. Run **Promote backend to production** with the staging run ID from step 3.
    It creates `NAFN-Data` with MRSC tables and an API stack in each region.
 
 ### After deploying
 
-5. Run the checks under [Verify](#verify).
-6. Point the prod frontend at `https://api.nafn.us`, and record the deployed
+6. Run the checks under [Verify](#verify).
+7. Point the prod frontend at `https://api.nafn.us`, and record the deployed
    commit in the status table.
-7. Do rollout 002 to remove the old stack.
+8. Do rollout 002 to remove the old stack's leftover tables.
 
 ## Verify
 
@@ -129,6 +136,6 @@ profile:
 ## If something fails
 
 - If the table conversion fails because something was written during it,
-  repeat step 3 and then step 4.
+  repeat steps 3 and 4 under [Dev and staging](#dev-and-staging).
 - If a secondary region's API stack fails, the other regions keep serving.
   Fix the cause and rerun the deployment.
