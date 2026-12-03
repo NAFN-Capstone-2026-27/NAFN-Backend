@@ -57,11 +57,14 @@ class DataStackTests(unittest.TestCase):
                 self.assertEqual(props["BillingMode"], "PAY_PER_REQUEST")
                 self.assertNotIn("GlobalSecondaryIndexes", props)
                 self.assertNotIn("LocalSecondaryIndexes", props)
+                self.assertEqual(len(props["Replicas"]), 1)
+                self.assertEqual(props["Replicas"][0]["Region"], "us-east-1")
                 self.assertTrue(
                     props["Replicas"][0]["PointInTimeRecoverySpecification"][
                         "PointInTimeRecoveryEnabled"
                     ]
                 )
+                self.assertNotIn("MultiRegionConsistency", props)
                 self.assertEqual(resource["DeletionPolicy"], "Retain")
 
     def test_only_tables_are_created(self):
@@ -87,6 +90,39 @@ class DataStackTests(unittest.TestCase):
                 )
 
 
+class MultiRegionDataStackTests(unittest.TestCase):
+    def test_tables_are_strongly_consistent_with_a_replica_in_each_region(self):
+        with tempfile.TemporaryDirectory() as output_dir:
+            stack = NafnDataStack(
+                App(outdir=output_dir),
+                "DataTest",
+                replica_regions=["us-east-2", "us-west-2"],
+                env=Environment(account="123456789012", region="us-east-1"),
+            )
+            template = Template.from_stack(stack).to_json()
+        tables = [
+            r["Properties"]
+            for r in template["Resources"].values()
+            if r["Type"] == "AWS::DynamoDB::GlobalTable"
+        ]
+        self.assertEqual(len(tables), 3)
+        for props in tables:
+            with self.subTest(table=props["TableName"]):
+                self.assertEqual(props["MultiRegionConsistency"], "STRONG")
+                self.assertNotIn("WitnessRegion", str(props))
+                self.assertNotIn("TimeToLiveSpecification", props)
+                self.assertEqual(
+                    {r["Region"] for r in props["Replicas"]},
+                    {"us-east-1", "us-east-2", "us-west-2"},
+                )
+                for replica in props["Replicas"]:
+                    self.assertTrue(
+                        replica["PointInTimeRecoverySpecification"][
+                            "PointInTimeRecoveryEnabled"
+                        ]
+                    )
+
+
 class ApiStackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -100,7 +136,18 @@ class ApiStackTests(unittest.TestCase):
             hosted_zone_name="example.com",
             env=Environment(account="123456789012", region="us-east-2"),
         )
+        cls.checked_stack = NafnApiStack(
+            app,
+            "CheckedApiTest",
+            domain_name="example.com",
+            hosted_zone_id="Z123456789",
+            hosted_zone_name="example.com",
+            health_check=True,
+            env=Environment(account="123456789012", region="us-east-2"),
+        )
+        # Synthesis freezes the app, so build both stacks first.
         cls.template = Template.from_stack(cls.stack).to_json()
+        cls.checked_template = Template.from_stack(cls.checked_stack).to_json()
 
     @classmethod
     def tearDownClass(cls):
@@ -304,6 +351,45 @@ class ApiStackTests(unittest.TestCase):
                 self.assertEqual(mapping["DomainName"], {"Ref": domain_id})
                 self.assertEqual(mapping["ApiId"], api_ref)
                 self.assertEqual(mapping["Stage"], "$default")
+
+    def test_latency_record_has_no_health_check_by_default(self):
+        types = {r["Type"] for r in self.template["Resources"].values()}
+        self.assertNotIn("AWS::Route53::HealthCheck", types)
+        for r in self.template["Resources"].values():
+            if r["Type"] == "AWS::Route53::RecordSet":
+                self.assertNotIn("HealthCheckId", r["Properties"])
+
+    def test_health_check_calls_the_regional_health_route(self):
+        resources = self.checked_template["Resources"]
+        checks = {
+            key: r["Properties"]["HealthCheckConfig"]
+            for key, r in resources.items()
+            if r["Type"] == "AWS::Route53::HealthCheck"
+        }
+        self.assertEqual(len(checks), 1)
+        check_id, config = next(iter(checks.items()))
+        self.assertEqual(
+            {k: config[k] for k in config if k not in ("Inverted", "MeasureLatency")},
+            {
+                "Type": "HTTPS",
+                "FullyQualifiedDomainName": "api-us-east-2.example.com",
+                "Port": 443,
+                "ResourcePath": "/health",
+                "EnableSNI": True,
+                "RequestInterval": 30,
+                "FailureThreshold": 3,
+            },
+        )
+        records = {
+            r["Properties"]["Name"]: r["Properties"]
+            for r in resources.values()
+            if r["Type"] == "AWS::Route53::RecordSet"
+        }
+        self.assertEqual(
+            records["api.example.com."]["HealthCheckId"], {"Ref": check_id}
+        )
+        # The regional hostname must keep answering so the check can reach it.
+        self.assertNotIn("HealthCheckId", records["api-us-east-2.example.com."])
 
     def test_outputs_report_shared_and_regional_urls(self):
         outputs = self.template["Outputs"]

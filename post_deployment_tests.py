@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Smoke-test the deployed partner/resource API, then delete this run's test records.
 
+Each region's API is tested through its own hostname, then the shared hostname
+is checked once.
+
 Usage: python post_deployment_tests.py --env dev --profile default
 This script writes to AWS. Only explicitly allowed environments may be tested.
 """
@@ -48,29 +51,78 @@ def main():
 
 def run_checks(session, config):
     project = config["project_name"]
-    region = config["primary_region"]
-    outputs = {
-        **stack_outputs(session, f"{project}-Data"),
-        **stack_outputs(session, f"{project}-Api-{region}"),
-    }
-    required = {"ApiUrl", "RegionalApiUrl", "PartnersTableName", "ResourcesTableName"}
-    if not required.issubset(outputs):
+    regions = [config["primary_region"], *config.get("secondary_regions", [])]
+    tables = stack_outputs(session, f"{project}-Data", config["primary_region"])
+    if not {"PartnersTableName", "ResourcesTableName"}.issubset(tables):
         raise ValueError(
             "Deploy the data and API stacks first: required table/API outputs are missing."
         )
-    base_url = outputs["ApiUrl"].removesuffix("/")
     expected_url = f"https://api.{config['domain_name']}"
-    if base_url != expected_url:
-        raise ValueError(f"ApiUrl must match the environment's API URL: {expected_url}")
-    regional_url = outputs["RegionalApiUrl"].removesuffix("/")
-    expected_regional_url = f"https://api-{region}.{config['domain_name']}"
-    if regional_url != expected_regional_url:
-        raise ValueError(
-            f"RegionalApiUrl must match the region's API URL: {expected_regional_url}"
-        )
+    regional_urls = {}
+    # Check every region's outputs before sending any request.
+    for region in regions:
+        outputs = stack_outputs(session, f"{project}-Api-{region}", region)
+        if not {"ApiUrl", "RegionalApiUrl"}.issubset(outputs):
+            raise ValueError(
+                "Deploy the data and API stacks first: required table/API outputs are missing."
+            )
+        if outputs["ApiUrl"].removesuffix("/") != expected_url:
+            raise ValueError(
+                f"ApiUrl must match the environment's API URL: {expected_url}"
+            )
+        expected_regional_url = f"https://api-{region}.{config['domain_name']}"
+        if outputs["RegionalApiUrl"].removesuffix("/") != expected_regional_url:
+            raise ValueError(
+                f"RegionalApiUrl must match the region's API URL: {expected_regional_url}"
+            )
+        regional_urls[region] = expected_regional_url
+
+    # MRSC tables are strongly consistent everywhere, so the primary region's
+    # tables can clean up records created through any region.
     db = session.resource("dynamodb")
-    partners_table = db.Table(outputs["PartnersTableName"])
-    resources_table = db.Table(outputs["ResourcesTableName"])
+    partners_table = db.Table(tables["PartnersTableName"])
+    resources_table = db.Table(tables["ResourcesTableName"])
+    created = []
+    results = []
+    try:
+        for region, base_url in regional_urls.items():
+            print(f"\n{region} ({base_url})")
+            results += check_region(
+                region, base_url, partners_table, resources_table, created
+            )
+        print(f"\n{expected_url}")
+        status, body = request("GET", f"{expected_url}/health")
+        results.append(
+            check(
+                "Shared hostname reaches a healthy region",
+                status == 200
+                and body.get("status") == "ok"
+                and body.get("region") in regions,
+                status,
+                body,
+            )
+        )
+    finally:
+        # Reverse creation order removes linked resources before partners.
+        cleanup_errors = []
+        for table, key, identifier, name in reversed(created):
+            try:
+                delete_test_record(table, key, identifier, name)
+            except (BotoCoreError, ClientError, RuntimeError) as error:
+                cleanup_errors.append(f"{key}={identifier}: {error}")
+        if cleanup_errors:
+            raise RuntimeError("Test cleanup incomplete: " + "; ".join(cleanup_errors))
+
+    passed = sum(results)
+    print(f"\n{passed}/{len(results)} checks passed")
+    return 0 if passed == len(results) else 1
+
+
+def check_region(region, base_url, partners_table, resources_table, created):
+    """Check one region's API through its regional hostname.
+
+    Records it creates are appended to `created` for the caller to clean up.
+    """
     partners_url = f"{base_url}/partners"
     resources_url = f"{base_url}/resources"
     prefix = f"Post-Deployment Test {uuid4()}"
@@ -88,7 +140,6 @@ def run_checks(session, config):
         "lat": 39.7392,
         "lng": -104.9903,
     }
-    created = []
 
     def post(url, payload, table, key):
         status, body = request("POST", url, payload)
@@ -98,7 +149,7 @@ def run_checks(session, config):
             return status, body, identifier
         return status, body, None
 
-    status, body = request("GET", f"{regional_url}/health")
+    status, body = request("GET", f"{base_url}/health")
     results = [
         check(
             f"Health check in {region}",
@@ -108,72 +159,56 @@ def run_checks(session, config):
         )
     ]
 
-    try:
-        status, body, partner_id = post(
-            partners_url, partner, partners_table, "partnerId"
-        )
-        partner_created = check(
-            "Create partner",
-            status == 201 and partner_id is not None and bool(body.get("createdAt")),
+    status, body, partner_id = post(partners_url, partner, partners_table, "partnerId")
+    partner_created = check(
+        "Create partner",
+        status == 201 and partner_id is not None and bool(body.get("createdAt")),
+        status,
+        body,
+    )
+    results.append(partner_created)
+    if not partner_created:
+        return results
+
+    status, body, found = list_until_found(
+        partners_url,
+        "partners",
+        lambda item: item.get("partnerId") == partner_id,
+    )
+    results.append(check("List the new partner", found, status, body))
+
+    status, body, resource_id = post(
+        resources_url,
+        {**resource, "partnerId": partner_id},
+        resources_table,
+        "resourceId",
+    )
+    results.append(
+        check(
+            "Create a resource linked to the new partner",
+            status == 201
+            and resource_id is not None
+            and bool(body.get("createdAt"))
+            and body.get("partnerId") == partner_id,
             status,
             body,
         )
-        results.append(partner_created)
-        if not partner_created:
-            return 1
+    )
 
-        status, body, found = list_until_found(
-            partners_url,
-            "partners",
-            lambda item: item.get("partnerId") == partner_id,
-        )
-        results.append(check("List the new partner", found, status, body))
-
-        status, body, resource_id = post(
-            resources_url,
-            {**resource, "partnerId": partner_id},
-            resources_table,
-            "resourceId",
-        )
-        results.append(
-            check(
-                "Create a resource linked to the new partner",
-                status == 201
-                and resource_id is not None
-                and bool(body.get("createdAt"))
-                and body.get("partnerId") == partner_id,
-                status,
-                body,
-            )
-        )
-
-        status, body, found = list_until_found(
-            resources_url,
-            "resources",
-            lambda item: (
-                resource_id is not None
-                and item.get("resourceId") == resource_id
-                and item.get("lat") == resource["lat"]
-                and item.get("lng") == resource["lng"]
-            ),
-        )
-        results.append(
-            check("List the new resource with its coordinates", found, status, body)
-        )
-    finally:
-        # Reverse creation order removes linked resources before partners.
-        cleanup_errors = []
-        for table, key, identifier, name in reversed(created):
-            try:
-                delete_test_record(table, key, identifier, name)
-            except (BotoCoreError, ClientError, RuntimeError) as error:
-                cleanup_errors.append(f"{key}={identifier}: {error}")
-        if cleanup_errors:
-            raise RuntimeError("Test cleanup incomplete: " + "; ".join(cleanup_errors))
-
-    passed = sum(results)
-    print(f"\n{passed}/{len(results)} checks passed")
-    return 0 if passed == len(results) else 1
+    status, body, found = list_until_found(
+        resources_url,
+        "resources",
+        lambda item: (
+            resource_id is not None
+            and item.get("resourceId") == resource_id
+            and item.get("lat") == resource["lat"]
+            and item.get("lng") == resource["lng"]
+        ),
+    )
+    results.append(
+        check("List the new resource with its coordinates", found, status, body)
+    )
+    return results
 
 
 def list_until_found(url, field, matches):
@@ -245,10 +280,9 @@ def delete_test_record(table, key, identifier, name):
         ) from error
 
 
-def stack_outputs(session, stack_name):
-    stack = session.client("cloudformation").describe_stacks(StackName=stack_name)[
-        "Stacks"
-    ][0]
+def stack_outputs(session, stack_name, region):
+    cloudformation = session.client("cloudformation", region_name=region)
+    stack = cloudformation.describe_stacks(StackName=stack_name)["Stacks"][0]
     return {
         output["OutputKey"]: output["OutputValue"]
         for output in stack.get("Outputs", [])

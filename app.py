@@ -33,8 +33,6 @@ if secondary_regions and (
         "secondary_regions must be empty or list two regions that differ from "
         "each other and from primary_region."
     )
-if secondary_regions:
-    raise ValueError("Multi-region deployment is not implemented yet.")
 # TODO: These parameters should be tied to the account and region.
 cert_arn = config["certificate_arn"]
 hosted_zone_id = config["hosted_zone_id"]
@@ -59,22 +57,11 @@ FrontendStack(
     enable_previews=bool(frontend_preview_github_oidc_subject),
 )
 
-data_stack = NafnDataStack(app, f"{project_name}-Data", env=env)
-
-api_stack = NafnApiStack(
-    app,
-    f"{project_name}-Api-{primary_region}",
-    domain_name=domain_name,
-    hosted_zone_id=hosted_zone_id,
-    hosted_zone_name=hosted_zone_name,
-    cors_allow_origins=config.get("cors_allow_origins"),
-    env=env,
+data_stack = NafnDataStack(
+    app, f"{project_name}-Data", replica_regions=secondary_regions, env=env
 )
-# The API finds the tables by name rather than through stack outputs, so
-# declare the dependency to deploy the tables first.
-api_stack.add_stack_dependency(data_stack)
 
-GitHubOidcStack(
+oidc_stack = GitHubOidcStack(
     app,
     f"{project_name}-GitHubOidc",
     env,
@@ -83,6 +70,30 @@ GitHubOidcStack(
     frontend_github_oidc_subject=config.get("frontend_github_oidc_subject"),
     frontend_preview_github_oidc_subject=frontend_preview_github_oidc_subject,
     cdk_deploy_github_oidc_subject=config.get("cdk_deploy_github_oidc_subject"),
+    deploy_regions=[primary_region, *secondary_regions],
 )
+
+previous_stack = data_stack
+for region in [primary_region, *secondary_regions]:
+    api_stack = NafnApiStack(
+        app,
+        f"{project_name}-Api-{region}",
+        domain_name=domain_name,
+        hosted_zone_id=hosted_zone_id,
+        hosted_zone_name=hosted_zone_name,
+        cors_allow_origins=config.get("cors_allow_origins"),
+        health_check=bool(secondary_regions),
+        env=Environment(account=account, region=region),
+    )
+    # The API finds the tables by name rather than through stack outputs, so
+    # declare the dependency to deploy the tables and their replicas first.
+    # Chaining the regions deploys them one at a time, so a failed deployment
+    # stops before it reaches the next region.
+    api_stack.add_stack_dependency(previous_stack)
+    if region != primary_region:
+        # The deploy role can only use this region's CDK roles once the OIDC
+        # stack grants it.
+        api_stack.add_stack_dependency(oidc_stack)
+    previous_stack = api_stack
 
 app.synth()
