@@ -1,5 +1,7 @@
 # 001: Multi-region
 
+**Requires:** `691a60e` (#41) or later on `main`.
+
 #37, #38, #40, and #41 added `/health`, regional hostnames, and support for
 `secondary_regions` in `cdk.json`. Listing two secondary regions turns the
 tables into multi-region strongly consistent (MRSC) global tables, adds an API
@@ -11,11 +13,11 @@ The regions are `us-east-1` (primary), `us-east-2`, and `us-west-2`.
 
 ## Status
 
-| Environment | Status | Date | Notes |
-| --- | --- | --- | --- |
-| Dev | ☐ | | |
-| Staging | ☐ | | |
-| Prod | ☐ | | Creates the tables fresh; see [Prod](#prod) |
+| Environment | Status | Date | Revision | Notes |
+| --- | --- | --- | --- | --- |
+| Dev | ☐ | | | |
+| Staging | ☐ | | | |
+| Prod | ☐ | | | Creates the tables fresh; see [Prod](#prod) |
 
 ## Before you start
 
@@ -25,7 +27,8 @@ The regions are `us-east-1` (primary), `us-east-2`, and `us-west-2`.
   as MRSC from the start.
 - Replicas cannot be added or removed later. Changing the regions again means
   emptying the tables again.
-- Each new region needs the CDK bootstrap before its first deployment.
+- Dev and staging lose their test data. Prod's API is unaffected until its
+  frontend switches to the new URL.
 
 ## Dev and staging
 
@@ -33,12 +36,15 @@ These environments already have `NAFN-Data`, so their tables are converted in
 place. With `<profile>` the account's AWS profile (`NAFN-Development` or
 `NAFN-Staging`) and `<account>` its ID from `cdk.json`:
 
-1. Bootstrap the secondary regions:
+### Before deploying
+
+1. Bootstrap the secondary regions. This is needed once per account:
    `cdk bootstrap aws://<account>/us-east-2 aws://<account>/us-west-2 --profile <profile>`.
 2. Open a PR that sets the environment's `secondary_regions` to
-   `["us-east-2", "us-west-2"]` in `cdk.json`.
-3. Right before deploying, empty the three tables. This refuses to run with
-   prod credentials:
+   `["us-east-2", "us-west-2"]` in `cdk.json`. Do not deploy or merge it yet.
+3. **Immediately before step 4**, empty the three tables. Anything written
+   between this step and the deployment makes the conversion fail. This refuses
+   to run with prod credentials:
    ```sh
    PROFILE=<profile> python - <<'EOF'
    import os, boto3
@@ -65,31 +71,51 @@ place. With `<profile>` the account's AWS profile (`NAFN-Development` or
        print(f"{name}: {left} items left")
    EOF
    ```
-4. Deploy. For dev, run **Deploy backend PR to dev** with the PR. For staging,
-   merge the PR, which deploys staging. The tables convert first, which can take
-   several minutes, then each region's API stack deploys.
 
-The deploy role gains access to the new regions during this deployment. If the
-`us-east-2` or `us-west-2` stacks fail as not authorized, rerun the deployment.
+### Deploy
+
+4. - Dev: run **Deploy backend PR to dev** with the PR from step 2.
+   - Staging: merge the PR from step 2. Merging deploys staging.
+
+   The tables convert first, which can take several minutes, then each
+   region's API stack deploys. The deploy role gains access to the new regions
+   during this deployment. If the `us-east-2` or `us-west-2` stacks fail as not
+   authorized, rerun the deployment.
+
+### After deploying
+
+5. Run the checks under [Verify](#verify), then record the deployed commit in
+   the status table.
 
 ## Prod
 
 Prod's old `NAFN-Backend` stack is still deployed. It serves an `execute-api`
 URL rather than `api.nafn.us`, and its tables are empty, so nothing needs to be
-copied and the new stacks can be deployed alongside it. With `NAFN-Production`
-as the profile:
+copied and the new stacks deploy alongside it. With `NAFN-Production` as the
+profile:
+
+### Before deploying
 
 1. Set up prod for GitHub Actions, as described in the README's
    [GitHub Actions deployments](../../README.md#github-actions-deployments)
-   section.
+   section. This is needed once.
 2. Bootstrap the secondary regions:
    `cdk bootstrap aws://892077328991/us-east-2 aws://892077328991/us-west-2 --profile NAFN-Production`.
 3. Merge a PR that sets prod's `secondary_regions` to `["us-east-2", "us-west-2"]`.
-   This deploys staging, which does not change prod.
-4. Promote that revision's staging run with **Promote backend to production**.
+   This deploys staging, which does not change prod. Wait for that staging run
+   to succeed and note its run ID.
+
+### Deploy
+
+4. Run **Promote backend to production** with the staging run ID from step 3.
    It creates `NAFN-Data` with MRSC tables and an API stack in each region.
-5. After checking the API, point the prod frontend at `https://api.nafn.us`.
-   Then do rollout 002 to remove the old stack.
+
+### After deploying
+
+5. Run the checks under [Verify](#verify).
+6. Point the prod frontend at `https://api.nafn.us`, and record the deployed
+   commit in the status table.
+7. Do rollout 002 to remove the old stack.
 
 ## Verify
 
@@ -102,7 +128,7 @@ as the profile:
 
 ## If something fails
 
-- If the table conversion fails because something was written during it, empty
-  the tables again and rerun the deployment.
+- If the table conversion fails because something was written during it,
+  repeat step 3 and then step 4.
 - If a secondary region's API stack fails, the other regions keep serving.
   Fix the cause and rerun the deployment.

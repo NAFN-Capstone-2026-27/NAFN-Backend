@@ -1,14 +1,20 @@
 # NNN: Title
 
+**Requires:** `<commit>` (#PR) or later on `main`.
+**Run commands from:** `<commit>`. Optional: include this only if the steps use
+a script that may later be removed.
+
 What changes, why it needs manual steps, and the PRs involved.
 
 ## Status
 
-| Environment | Status | Date | Notes |
-| --- | --- | --- | --- |
-| Dev | ☐ | | |
-| Staging | ☐ | | |
-| Prod | ☐ | | |
+When an environment finishes, record the commit it was running.
+
+| Environment | Status | Date | Revision | Notes |
+| --- | --- | --- | --- | --- |
+| Dev | ☐ | | | |
+| Staging | ☐ | | | |
+| Prod | ☐ | | | |
 
 ## Before you start
 
@@ -17,12 +23,25 @@ What changes, why it needs manual steps, and the PRs involved.
 
 ## Steps
 
-Run from the repository root at the revision being deployed, with credentials
-for the environment's account, for example `--profile NAFN-Development`.
+Number the steps straight through all three phases. If the steps differ by
+environment, repeat the phases under a heading per environment. If the rollout
+has no deployment, say so here and list the steps without phases.
 
-1. Exact commands, with `<env>` for the environment name.
+### Before deploying
 
-Note any differences between environments.
+1. Exact commands, with `<env>` and `<profile>` placeholders. Mark any step
+   that must happen immediately before the deployment.
+
+### Deploy
+
+2. Exactly what triggers the deployment in this environment: **Deploy backend
+   PR to dev** with a PR number, merging to `main` for staging, or **Promote
+   backend to production** with a staging run ID. Never a manual `cdk deploy`
+   unless the rollout requires one.
+
+### After deploying
+
+3. Steps that need the deployed code.
 
 ## Verify
 
