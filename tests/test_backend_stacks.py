@@ -142,7 +142,7 @@ class ApiStackTests(unittest.TestCase):
             domain_name="example.com",
             hosted_zone_id="Z123456789",
             hosted_zone_name="example.com",
-            health_check=True,
+            enable_health_check=True,
             env=Environment(account="123456789012", region="us-east-2"),
         )
         # Synthesis freezes the app, so build both stacks first.

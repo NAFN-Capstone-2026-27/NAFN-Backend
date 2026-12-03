@@ -33,7 +33,7 @@ class NafnApiStack(Stack):
     `api-<region>.<domain_name>` always reaches this region, so health checks
     and tests can target one region regardless of latency routing.
 
-    With `health_check`, a Route 53 health check calls `/health` on the
+    With `enable_health_check`, a Route 53 health check calls `/health` on the
     regional hostname and removes this region from the latency record's answers
     while it fails. A single region has nowhere to fail over to, so it skips the
     check and its cost.
@@ -47,7 +47,7 @@ class NafnApiStack(Stack):
         hosted_zone_id: str,
         hosted_zone_name: str,
         cors_allow_origins: list[str] | None = None,
-        health_check: bool = False,
+        enable_health_check: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -104,11 +104,11 @@ class NafnApiStack(Stack):
             validation=acm.CertificateValidation.from_dns(hosted_zone),
         )
         api_domain = self._domain("ApiDomain", self.api_domain_name, certificate)
-        self.health_check = None
-        if health_check:
+        health_check = None
+        if enable_health_check:
             # Checkers in several AWS regions call every 30 seconds. Three failed
             # calls in a row from most of them mark the region unhealthy.
-            self.health_check = route53.HealthCheck(
+            health_check = route53.HealthCheck(
                 self,
                 "ApiHealthCheck",
                 type=route53.HealthCheckType.HTTPS,
@@ -125,7 +125,7 @@ class NafnApiStack(Stack):
             record_name=f"{self.api_domain_name}.",
             region=self.region,
             set_identifier=self.region,
-            health_check=self.health_check,
+            health_check=health_check,
             target=route53.RecordTarget.from_alias(
                 route53_targets.ApiGatewayv2DomainProperties(
                     api_domain.regional_domain_name, api_domain.regional_hosted_zone_id

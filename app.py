@@ -81,7 +81,7 @@ for region in [primary_region, *secondary_regions]:
         hosted_zone_id=hosted_zone_id,
         hosted_zone_name=hosted_zone_name,
         cors_allow_origins=config.get("cors_allow_origins"),
-        health_check=bool(secondary_regions),
+        enable_health_check=bool(secondary_regions),
         env=Environment(account=account, region=region),
     )
     # The API finds the tables by name rather than through stack outputs, so
