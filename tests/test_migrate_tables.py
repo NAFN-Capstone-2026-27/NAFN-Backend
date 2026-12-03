@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
-import migrate_tables
+from scripts import migrate_tables
 
 OLD = {
     "partners": "NAFN-Backend-NafnPartnersTable2A0C2F1B-ABC123",

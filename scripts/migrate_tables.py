@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Copy partner, resource and EIN reservation data into the NAFN-Data tables.
 
-Usage: python migrate_tables.py --env dev [--profile default] [--dry-run]
+Usage: python -m scripts.migrate_tables --env dev [--profile default] [--dry-run]
+
+Run it from the repository root. See docs/rollouts/002-split-data-and-api-stacks.md.
 
 The old NAFN-Backend stack kept its tables when it was deleted. This copies every
 item from those tables into the same-shaped tables in the data stack, then checks
@@ -30,7 +32,7 @@ from NAFNBackend.BackendInfrastructure.data_stack import (
     RESOURCES_TABLE_NAME,
 )
 
-CDK_JSON = Path(__file__).parent / "cdk.json"
+CDK_JSON = Path(__file__).resolve().parents[1] / "cdk.json"
 # (new table name, partition key, old construct ID, old stack output)
 TABLES = (
     (PARTNERS_TABLE_NAME, "partnerId", "NafnPartnersTable", "PartnersTableName"),
