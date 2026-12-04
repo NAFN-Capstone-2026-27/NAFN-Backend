@@ -275,7 +275,6 @@ class ApiStackTests(unittest.TestCase):
                     "name": "Christmas Giving",
                     "start": "2026-12-01",
                     "end": "2027-01-01",
-                    "goal": 100,
                 },
                 donorbox_signature_secret_name="nafn/test-webhook",
                 donorbox_api_secret_name="nafn/test-api",

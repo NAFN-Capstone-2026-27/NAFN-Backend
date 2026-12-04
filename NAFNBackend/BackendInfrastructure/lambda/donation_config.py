@@ -4,7 +4,6 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 CONSENT_QUESTION = "May we display your name on our Christmas tree?"
@@ -25,7 +24,6 @@ class DonationEvent:
     name: str
     start: datetime
     end: datetime
-    goal: Decimal
     currency: str
     slot_count: int
     timezone: str
@@ -49,7 +47,6 @@ class DonationEvent:
             name=values["name"].strip(),
             start=boundary("start"),
             end=boundary("end"),
-            goal=Decimal(str(values["goal"])),
             currency=values.get("currency", "USD").upper(),
             slot_count=int(values.get("slot_count", 40)),
             timezone=zone_name,
@@ -63,8 +60,6 @@ class DonationEvent:
             or not event.campaign_id.isdigit()
             or not event.name
             or event.end <= event.start
-            or not event.goal.is_finite()
-            or event.goal <= 0
             or event.currency != "USD"
             or event.slot_count < 1
         ):
@@ -76,7 +71,6 @@ class DonationEvent:
             "id": self.event_id,
             "name": self.name,
             "currency": self.currency,
-            "goal": self.goal,
             "start": self.start.isoformat(),
             "end": self.end.isoformat(),
             "timezone": self.timezone,

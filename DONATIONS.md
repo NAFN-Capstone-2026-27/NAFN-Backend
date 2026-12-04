@@ -7,9 +7,9 @@ backup to webhook delivery. No Zapier workflow is needed.
 
 ## Event settings
 
-Edit `donation_event.json` to change the campaign, event dates, fundraising goal,
-or ornament capacity. Current settings are campaign **911521**, a **$100 USD**
-goal, and November 30, 2026 through January 1, 2027 in **America/Denver**.
+Edit `donation_event.json` to change the campaign, event dates, or ornament
+capacity. Current settings are campaign **911521** and November 30,
+2026 through January 1, 2027 in **America/Denver**.
 The start is inclusive; the end is exclusive. These boundaries convert to
 `2026-11-30T07:00:00+00:00` and `2027-01-01T07:00:00+00:00`.
 
@@ -17,6 +17,13 @@ The start is inclusive; the end is exclusive. These boundaries convert to
 `donation_event` object in `cdk.json` can override them; `{}` disables the event.
 Deploy the backend after editing configuration. A new year's event must get a new `event_id`.
 After changing an existing window, rerun the import to re-evaluate eligibility.
+
+The display goal is owned by the frontend: edit `fundraisingGoal` in
+`src/pages/info/Donate/treeLayout.js` (currently **$100 USD**). The frontend
+calculates progress from the API's `totalRaised` value. Goal changes require only
+a frontend deployment, not a backend deployment or sync. When migrating from the
+backend-provided goal, deploy the updated frontend before removing the backend
+field so older frontends continue to work during rollout.
 
 The MVP accepts USD payments only, including successful recurring installments
 dated within the window. Other currencies, pending/failed payments, and fully

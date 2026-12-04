@@ -67,7 +67,6 @@ base URL; there is no `/api` prefix.
     "id": "christmas-2026",
     "name": "Christmas Giving",
     "currency": "USD",
-    "goal": 100,
     "totalRaised": 25,
     "donorCount": 1,
     "slotCount": 40,
@@ -85,7 +84,9 @@ capacity is added. The MVP has no separate supporter list.
 There is one ornament per donor per event, even for repeat donations. The API
 returns all ornaments for this small event without pagination or filters.
 No donor contact details, Donorbox donor IDs, or individual amounts are public.
-Responses use `Cache-Control: no-store`; the page refreshes every 30 seconds.
+The fundraising goal is configured in the frontend; progress is calculated from
+`event.totalRaised`. Responses use `Cache-Control: no-store`; the page refreshes
+every 30 seconds.
 If the event is disabled, the response is `{"ornaments":[],"event":null}`.
 
 `POST /donations` is exclusively for Donorbox v2 notifications, not browser

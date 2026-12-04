@@ -35,7 +35,6 @@ CONFIG = {
     "end": "2027-01-01T00:00:00",
     "timezone": "America/Denver",
     "currency": "USD",
-    "goal": 100,
     "slot_count": 4,
 }
 VERSION = "2026-12-04T10:00:00.000000+00:00#00000000000000000001"
@@ -269,6 +268,7 @@ class DonationsTests(unittest.TestCase):
         result = receiver.handler(self.signed_request(encoded=True), None)
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(self.public()["event"]["totalRaised"], 25)
+        self.assertNotIn("goal", self.public()["event"])
         self.assertEqual(
             listing.handler({}, None)["headers"]["Cache-Control"], "no-store"
         )
