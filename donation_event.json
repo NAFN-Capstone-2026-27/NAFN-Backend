@@ -1,0 +1,12 @@
+{
+  "event_id": "christmas-2026",
+  "campaign_id": "911521",
+  "name": "Christmas Giving",
+  "timezone": "America/Denver",
+  "start": "2026-11-30T00:00:00",
+  "end": "2027-01-01T00:00:00",
+  "currency": "USD",
+  "slot_count": 40,
+  "consent_question": "May we display your name on our Christmas tree?",
+  "display_name_question": "Name to display on your ornament"
+}

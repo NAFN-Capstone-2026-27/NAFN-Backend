@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 
+import json
+from pathlib import Path
+
 from aws_cdk import App, Environment
 
 from NAFNBackend.BackendInfrastructure.api_stack import NafnApiStack
@@ -81,6 +84,15 @@ for region in [primary_region, *secondary_regions]:
         hosted_zone_id=hosted_zone_id,
         hosted_zone_name=hosted_zone_name,
         cors_allow_origins=config.get("cors_allow_origins"),
+        donation_event=config.get(
+            "donation_event",
+            json.loads((Path(__file__).parent / "donation_event.json").read_text()),
+        ),
+        donorbox_signature_secret_name=config.get("donorbox_signature_secret_name"),
+        # API requests can reach any region; the reconciliation job runs once.
+        donorbox_api_secret_name=(
+            config.get("donorbox_api_secret_name") if region == primary_region else None
+        ),
         enable_health_check=bool(secondary_regions),
         env=Environment(account=account, region=region),
     )

@@ -83,6 +83,44 @@ class AppEnvironmentTests(unittest.TestCase):
                     Template.from_json(template).resource_count_is(
                         "AWS::Route53::HealthCheck", 1 if len(regions) > 1 else 0
                     )
+                    donation_functions = {
+                        r["Properties"]["Handler"]: r["Properties"]["Environment"][
+                            "Variables"
+                        ]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"]["Handler"]
+                        in (
+                            "receive_donation.handler",
+                            "sync_donations.handler",
+                            "list_ornaments.handler",
+                        )
+                    }
+                    for variables in donation_functions.values():
+                        self.assertEqual(
+                            json.loads(variables["DONATION_EVENT"])["campaign_id"],
+                            "911521",
+                        )
+                    integration_enabled = name == "dev" and region == "us-east-1"
+                    self.assertEqual(
+                        "DONORBOX_SIGNATURE_SECRET_ID"
+                        in donation_functions["receive_donation.handler"],
+                        name == "dev",
+                    )
+                    self.assertEqual(
+                        "DONORBOX_API_SECRET_ID"
+                        in donation_functions["sync_donations.handler"],
+                        integration_enabled,
+                    )
+                    schedule = next(
+                        r["Properties"]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Scheduler::Schedule"
+                    )
+                    self.assertEqual(
+                        schedule["State"],
+                        "ENABLED" if integration_enabled else "DISABLED",
+                    )
                     api = template["Resources"]["NafnApi5CAE70CD"]
                     cors = api["Properties"]["CorsConfiguration"]
                     self.assertEqual(cors["AllowOrigins"], ["*"])

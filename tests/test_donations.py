@@ -1,0 +1,426 @@
+"""Exercise donation behavior against an in-memory DynamoDB implementation."""
+
+import base64
+import hashlib
+import hmac
+import importlib
+import json
+import os
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import boto3
+from moto import mock_aws
+
+LAMBDA_DIR = (
+    Path(__file__).resolve().parents[1] / "NAFNBackend/BackendInfrastructure/lambda"
+)
+with patch.object(sys, "path", [str(LAMBDA_DIR), *sys.path]):
+    config_module = importlib.import_module("donation_config")
+    donations = importlib.import_module("donations")
+    receiver = importlib.import_module("receive_donation")
+    listing = importlib.import_module("list_ornaments")
+
+CONFIG = {
+    "event_id": "christmas-2026",
+    "campaign_id": "911521",
+    "name": "Christmas Giving",
+    "start": "2026-12-01T00:00:00",
+    "end": "2027-01-01T00:00:00",
+    "timezone": "America/Denver",
+    "currency": "USD",
+    "slot_count": 4,
+}
+VERSION = "2026-12-04T10:00:00.000000+00:00#00000000000000000001"
+
+
+def gift(donation_id=1, donor_id=10, **changes):
+    return {
+        "id": donation_id,
+        "campaign": {"id": 911521},
+        "donor": {"id": donor_id, "first_name": "Jane", "email": "private@example.com"},
+        "amount": "25.00",
+        "amount_refunded": "0.00",
+        "currency": "USD",
+        "status": "paid",
+        "donation_date": "2026-12-03T20:00:00Z",
+        "anonymous_donation": False,
+        "questions": [
+            {"question": config_module.CONSENT_QUESTION, "answer": "Yes"},
+            {"question": config_module.DISPLAY_NAME_QUESTION, "answer": "Jane S."},
+        ],
+        **changes,
+    }
+
+
+class DonationsTests(unittest.TestCase):
+    def setUp(self):
+        secret = patch.object(
+            receiver,
+            "load_json_secret",
+            return_value={"signatureSecret": "test-only-signing-key"},
+        )
+        secret.start()
+        self.addCleanup(secret.stop)
+        self.aws = mock_aws()
+        self.aws.start()
+        self.addCleanup(self.aws.stop)
+        env = patch.dict(
+            os.environ,
+            {
+                "AWS_DEFAULT_REGION": "us-east-1",
+                "DONATIONS_TABLE_NAME": "test-donations",
+                "ORNAMENTS_TABLE_NAME": "test-ornaments",
+                "DONATION_EVENT": json.dumps(CONFIG),
+                "DONORBOX_SIGNATURE_SECRET_ID": "test-webhook",
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        db = boto3.resource("dynamodb", region_name="us-east-1")
+        for name, sort_key in (
+            ("test-donations", "donationId"),
+            ("test-ornaments", "ornamentKey"),
+        ):
+            db.create_table(
+                TableName=name,
+                KeySchema=[
+                    {"AttributeName": "eventId", "KeyType": "HASH"},
+                    {"AttributeName": sort_key, "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": "eventId", "AttributeType": "S"},
+                    {"AttributeName": sort_key, "AttributeType": "S"},
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        self.config = config_module.DonationEvent.from_dict(CONFIG)
+        self.store = donations.DonationStore(self.config)
+
+    def public(self):
+        return json.loads(listing.handler({}, None)["body"])
+
+    def test_duplicates_and_repeat_gifts_keep_one_slot_without_double_counting(self):
+        self.store.process(gift(), VERSION)
+        first = self.public()["ornaments"][0]
+        self.store.process(gift(), VERSION)
+        self.store.process(gift(2), VERSION)
+        result = self.public()
+        self.assertEqual(result["ornaments"], [first])
+        self.assertEqual(result["event"]["totalRaised"], 50)
+        self.assertEqual(result["event"]["donorCount"], 1)
+        self.assertEqual(first["slot"], 0)
+        self.assertEqual(first["displayName"], "Jane S.")
+
+    def test_december_boundaries_use_denver_time_and_end_is_exclusive(self):
+        for number, date in enumerate(
+            (
+                "2026-12-01T06:59:59Z",
+                "2026-12-01T07:00:00Z",
+                "2027-01-01T06:59:59Z",
+                "2027-01-01T07:00:00Z",
+            ),
+            start=1,
+        ):
+            self.store.process(gift(number, number, donation_date=date), VERSION)
+        self.assertEqual(self.public()["event"]["totalRaised"], 50)
+        self.assertEqual(len(self.public()["ornaments"]), 2)
+
+    def test_wrong_campaign_currency_and_unpaid_gifts_do_not_count(self):
+        self.store.process(gift(1, campaign={"id": 999}), VERSION)
+        self.store.process(gift(2, currency="EUR"), VERSION)
+        self.store.process(gift(3, status="pending"), VERSION)
+        self.assertEqual(self.public()["ornaments"], [])
+        self.assertEqual(self.public()["event"]["totalRaised"], 0)
+
+    def test_refunds_hide_ornament_but_never_reuse_its_position(self):
+        self.store.process(gift(), VERSION)
+        newer = VERSION.replace("00000000000000000001", "00000000000000000002")
+        self.store.process(gift(amount_refunded="10.00"), newer)
+        self.assertEqual(self.public()["event"]["totalRaised"], 15)
+        self.store.process(gift(amount_refunded="25.00"), newer.replace("02", "03"))
+        self.assertEqual(self.public()["ornaments"], [])
+        self.store.process(gift(2, 20), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["slot"], 1)
+
+    def test_older_event_cannot_restore_name_or_amount(self):
+        self.store.process(gift(), VERSION)
+        newer = VERSION.replace("00000000000000000001", "00000000000000000002")
+        self.store.process(gift(anonymous_donation=True, amount="10.00"), newer)
+        self.store.process(gift(), VERSION)
+        result = self.public()
+        self.assertEqual(result["event"]["totalRaised"], 10)
+        self.assertEqual(result["ornaments"][0]["displayName"], "Anonymous supporter")
+
+    def test_privacy_defaults_and_private_fields_never_escape(self):
+        for number, changes in enumerate(
+            (
+                {"questions": []},
+                {"anonymous_donation": True},
+                {"anonymous_donation": None},
+            ),
+            start=1,
+        ):
+            self.store.process(gift(number, number, **changes), VERSION)
+        result = self.public()
+        self.assertTrue(
+            all(o["displayName"] == "Anonymous supporter" for o in result["ornaments"])
+        )
+        for ornament in result["ornaments"]:
+            self.assertEqual(set(ornament), {"ornamentId", "displayName", "slot"})
+        self.assertNotIn("private@example.com", json.dumps(result))
+        self.assertNotIn(
+            "private@example.com", str(self.store._items(self.store.donations))
+        )
+
+    def test_newer_anonymous_gift_hides_name_without_moving_ornament(self):
+        self.store.process(gift(), VERSION)
+        original = self.public()["ornaments"][0]
+        self.store.process(
+            gift(2, anonymous_donation=True, donation_date="2026-12-04T20:00:00Z"),
+            VERSION,
+        )
+        ornament = self.public()["ornaments"][0]
+        self.assertEqual(ornament["displayName"], "Anonymous supporter")
+        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
+        self.assertEqual(ornament["slot"], original["slot"])
+        self.assertEqual(self.public()["event"]["totalRaised"], 50)
+
+    def test_later_named_gift_can_replace_earlier_anonymous_choice(self):
+        self.store.process(gift(anonymous_donation=True), VERSION)
+        original = self.public()["ornaments"][0]
+        self.store.process(gift(2, donation_date="2026-12-04T20:00:00Z"), VERSION)
+        ornament = self.public()["ornaments"][0]
+        self.assertEqual(ornament["displayName"], "Jane S.")
+        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
+        self.assertEqual(ornament["slot"], original["slot"])
+
+    def test_two_names_use_latest_donation_even_if_older_gift_arrives_last(self):
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                questions=[
+                    {"question": config_module.CONSENT_QUESTION, "answer": "Yes"},
+                    {
+                        "question": config_module.DISPLAY_NAME_QUESTION,
+                        "answer": "New name",
+                    },
+                ],
+            ),
+            VERSION,
+        )
+        self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "New name")
+        self.assertEqual(self.public()["event"]["donorCount"], 1)
+
+    def test_same_timestamp_uses_numeric_donation_id_for_latest_choice(self):
+        self.store.process(gift(9, anonymous_donation=True), VERSION)
+        self.store.process(gift(10), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+
+    def test_latest_missing_permission_stays_anonymous_despite_custom_name(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                questions=[
+                    {
+                        "question": config_module.DISPLAY_NAME_QUESTION,
+                        "answer": "Unapproved name",
+                    },
+                ],
+            ),
+            VERSION,
+        )
+        self.assertEqual(
+            self.public()["ornaments"][0]["displayName"], "Anonymous supporter"
+        )
+
+    def test_refunded_latest_gift_does_not_control_recognition(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                anonymous_donation=True,
+                amount_refunded="25.00",
+            ),
+            VERSION,
+        )
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+
+    def test_retry_repairs_donation_saved_before_ornament_creation(self):
+        with patch.object(
+            self.store, "ensure_ornament", side_effect=RuntimeError("interrupted")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"], [])
+        self.store.process(gift(), VERSION)
+        self.assertEqual(len(self.public()["ornaments"]), 1)
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+
+    def test_retry_reuses_slot_claim_when_assignment_write_fails(self):
+        with patch.object(
+            self.store.ornaments, "update_item", side_effect=RuntimeError("interrupted")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.store.process(gift(), VERSION)
+        self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["slot"], 0)
+        self.assertEqual(
+            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 1
+        )
+
+    def test_concurrent_donors_have_distinct_slots_and_overflow_stays_in_list(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(
+                pool.map(
+                    lambda number: self.store.process(gift(number, number), VERSION),
+                    range(1, 9),
+                )
+            )
+        ornaments = self.public()["ornaments"]
+        self.assertEqual(len(ornaments), 8)
+        occupied = [o["slot"] for o in ornaments if o["slot"] is not None]
+        self.assertEqual(sorted(occupied), [0, 1, 2, 3])
+
+    def test_same_donor_concurrent_gifts_reserve_only_one_position(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(
+                pool.map(
+                    lambda number: self.store.process(gift(number), VERSION),
+                    range(1, 5),
+                )
+            )
+        self.assertEqual(len(self.public()["ornaments"]), 1)
+        self.assertEqual(
+            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 1
+        )
+        self.assertEqual(self.public()["event"]["totalRaised"], 100)
+
+    def test_date_correction_removes_previously_eligible_gift(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(gift(donation_date="2026-11-01T00:00:00Z"), VERSION + "1")
+        self.assertEqual(self.public()["ornaments"], [])
+        self.assertEqual(self.public()["event"]["totalRaised"], 0)
+
+    def signed_request(self, payload=None, *, encoded=False, sent_at=None):
+        payload = (
+            payload
+            if payload is not None
+            else {
+                "event_id": 1,
+                "event_name": "donation.created",
+                "created_at": "2026-12-04T10:00:00Z",
+                "donation": gift(),
+            }
+        )
+        body = json.dumps(payload).encode()
+        sent_at = str(int(time.time()) if sent_at is None else sent_at)
+        signature = hmac.new(
+            b"test-only-signing-key", sent_at.encode() + b"." + body, hashlib.sha256
+        ).hexdigest()
+        return {
+            "body": base64.b64encode(body).decode() if encoded else body.decode(),
+            "headers": {"Donorbox-Signature": f"{sent_at},{signature}"},
+            "isBase64Encoded": encoded,
+        }
+
+    def test_valid_signed_base64_v2_event_runs_end_to_end(self):
+        result = receiver.handler(self.signed_request(encoded=True), None)
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+        self.assertNotIn("goal", self.public()["event"])
+        self.assertEqual(
+            listing.handler({}, None)["headers"]["Cache-Control"], "no-store"
+        )
+
+    def test_missing_tampered_expired_and_future_signatures_are_rejected(self):
+        valid = self.signed_request()
+        missing = deepcopy(valid)
+        missing["headers"] = {}
+        tampered = deepcopy(valid)
+        tampered["body"] += " "
+        for request in (
+            missing,
+            tampered,
+            self.signed_request(sent_at=int(time.time()) - 61),
+            self.signed_request(sent_at=int(time.time()) + 61),
+        ):
+            self.assertEqual(receiver.handler(request, None)["statusCode"], 401)
+        self.assertEqual(self.store._items(self.store.donations), [])
+
+    def test_signed_invalid_payload_fails_before_any_write(self):
+        for payload in (
+            [],
+            {"event_name": "donation.created"},
+            {
+                "event_id": 1,
+                "event_name": "donation.created",
+                "created_at": "2026-12-04T10:00:00Z",
+                "donation": gift(amount="invalid"),
+            },
+        ):
+            self.assertEqual(
+                receiver.handler(self.signed_request(payload), None)["statusCode"], 400
+            )
+        self.assertEqual(self.store._items(self.store.donations), [])
+
+    def test_webhook_database_failure_propagates_for_retry(self):
+        error_type = self.store.donations.meta.client.exceptions.ProvisionedThroughputExceededException
+        error = error_type(
+            {
+                "Error": {
+                    "Code": "ProvisionedThroughputExceededException",
+                    "Message": "Try again",
+                }
+            },
+            "PutItem",
+        )
+        with (
+            patch.object(receiver, "DonationStore", return_value=self.store),
+            patch.object(self.store.donations, "put_item", side_effect=error),
+            self.assertRaises(error_type),
+        ):
+            receiver.handler(self.signed_request(), None)
+
+    def test_unconfigured_webhook_fails_closed_and_get_is_empty(self):
+        with patch.dict(os.environ, {"DONATION_EVENT": "{}"}):
+            self.assertEqual(receiver.handler({}, None)["statusCode"], 503)
+            self.assertEqual(self.public(), {"ornaments": [], "event": None})
+
+    def test_invalid_money_is_rejected(self):
+        for value in ("NaN", "Infinity", "-1", "1.001", "bad"):
+            with self.assertRaises(ValueError):
+                donations.money(value)
+        self.assertEqual(donations.money("0.10"), Decimal("0.10"))
+
+    def test_changing_window_rechecks_stored_dates_without_stale_eligibility(self):
+        self.store.process(gift(), VERSION)
+        changed = config_module.DonationEvent.from_dict(
+            {**CONFIG, "start": "2026-12-10T00:00:00"}
+        )
+        self.assertEqual(
+            donations.DonationStore(changed).public_view()["ornaments"], []
+        )
+
+    def test_import_snapshot_cannot_be_overwritten_by_delayed_older_webhook(self):
+        self.store.process(
+            gift(amount="10"), "2026-12-05T00:00:00.000000+00:00#00000000000000000000"
+        )
+        self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["event"]["totalRaised"], 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

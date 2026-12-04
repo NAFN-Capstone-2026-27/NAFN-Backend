@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 
@@ -6,6 +7,8 @@ from aws_cdk.assertions import Template
 
 from NAFNBackend.BackendInfrastructure.api_stack import NafnApiStack
 from NAFNBackend.BackendInfrastructure.data_stack import (
+    DONATIONS_TABLE_NAME,
+    ORNAMENTS_TABLE_NAME,
     PARTNER_EIN_RESERVATIONS_TABLE_NAME,
     PARTNERS_TABLE_NAME,
     RESOURCES_TABLE_NAME,
@@ -37,7 +40,13 @@ class DataStackTests(unittest.TestCase):
         }
         self.assertEqual(
             set(tables),
-            {"NAFN-Partners", "NAFN-Resources", "NAFN-PartnerEinReservations"},
+            {
+                "NAFN-Partners",
+                "NAFN-Resources",
+                "NAFN-PartnerEinReservations",
+                "NAFN-Donations",
+                "NAFN-Ornaments",
+            },
         )
         for name, key in (
             (PARTNERS_TABLE_NAME, "partnerId"),
@@ -73,11 +82,39 @@ class DataStackTests(unittest.TestCase):
             {"AWS::DynamoDB::GlobalTable"},
         )
 
+    def test_event_tables_have_event_partitions_and_retained_protected_storage(self):
+        for table, name, sort_key in (
+            (self.stack.donations_table, DONATIONS_TABLE_NAME, "donationId"),
+            (self.stack.ornaments_table, ORNAMENTS_TABLE_NAME, "ornamentKey"),
+        ):
+            resource = self.template["Resources"][
+                self.stack.get_logical_id(table.node.default_child)
+            ]
+            props = resource["Properties"]
+            self.assertEqual(props["TableName"], name)
+            self.assertEqual(
+                props["KeySchema"],
+                [
+                    {"AttributeName": "eventId", "KeyType": "HASH"},
+                    {"AttributeName": sort_key, "KeyType": "RANGE"},
+                ],
+            )
+            self.assertEqual(props["BillingMode"], "PAY_PER_REQUEST")
+            self.assertEqual(resource["DeletionPolicy"], "Retain")
+            self.assertTrue(props["Replicas"][0]["DeletionProtectionEnabled"])
+            self.assertTrue(
+                props["Replicas"][0]["PointInTimeRecoverySpecification"][
+                    "PointInTimeRecoveryEnabled"
+                ]
+            )
+
     def test_outputs_report_the_table_names(self):
         outputs = self.template["Outputs"]
         for output, table in (
             ("PartnersTableName", self.stack.partners_table),
             ("ResourcesTableName", self.stack.resources_table),
+            ("DonationsTableName", self.stack.donations_table),
+            ("OrnamentsTableName", self.stack.ornaments_table),
             (
                 "PartnerEinReservationsTableName",
                 self.stack.partner_ein_reservations_table,
@@ -105,7 +142,7 @@ class MultiRegionDataStackTests(unittest.TestCase):
             for r in template["Resources"].values()
             if r["Type"] == "AWS::DynamoDB::GlobalTable"
         ]
-        self.assertEqual(len(tables), 3)
+        self.assertEqual(len(tables), 5)
         for props in tables:
             with self.subTest(table=props["TableName"]):
                 self.assertEqual(props["MultiRegionConsistency"], "STRONG")
@@ -185,6 +222,155 @@ class ApiStackTests(unittest.TestCase):
         self.assertNotIn(
             "AWS::DynamoDB::GlobalTable",
             {r["Type"] for r in self.template["Resources"].values()},
+        )
+
+    def test_donation_handlers_are_disabled_without_configuration_and_have_scoped_grants(
+        self,
+    ):
+        for function in (
+            self.stack.list_ornaments_function,
+            self.stack.receive_donation_function,
+        ):
+            variables = self.resource(function)["Properties"]["Environment"][
+                "Variables"
+            ]
+            self.assertEqual(
+                variables,
+                {
+                    "DONATIONS_TABLE_NAME": DONATIONS_TABLE_NAME,
+                    "ORNAMENTS_TABLE_NAME": ORNAMENTS_TABLE_NAME,
+                    "DONATION_EVENT": "{}",
+                },
+            )
+            for statement in self.policy_statements(function):
+                self.assertIn(
+                    statement["Resource"],
+                    (
+                        self.table_arn(DONATIONS_TABLE_NAME),
+                        self.table_arn(ORNAMENTS_TABLE_NAME),
+                    ),
+                )
+        read_actions = {
+            action
+            for statement in self.policy_statements(self.stack.list_ornaments_function)
+            for action in (
+                statement["Action"]
+                if isinstance(statement["Action"], list)
+                else [statement["Action"]]
+            )
+        }
+        self.assertEqual(read_actions, {"dynamodb:Query"})
+
+    def test_configured_handlers_load_separate_secrets_at_runtime(self):
+        with tempfile.TemporaryDirectory() as outdir:
+            stack = NafnApiStack(
+                App(outdir=outdir),
+                "ConfiguredDonations",
+                domain_name="example.com",
+                hosted_zone_id="Z123456789",
+                hosted_zone_name="example.com",
+                donation_event={
+                    "event_id": "christmas-2026",
+                    "campaign_id": "911521",
+                    "name": "Christmas Giving",
+                    "start": "2026-12-01",
+                    "end": "2027-01-01",
+                },
+                donorbox_signature_secret_name="nafn/test-webhook",
+                donorbox_api_secret_name="nafn/test-api",
+                env=Environment(account="123456789012", region="us-east-2"),
+            )
+            template = Template.from_stack(stack).to_json()
+
+            def variables(function):
+                logical_id = stack.get_logical_id(function.node.default_child)
+                return template["Resources"][logical_id]["Properties"]["Environment"][
+                    "Variables"
+                ]
+
+            webhook = variables(stack.receive_donation_function)
+            public = variables(stack.list_ornaments_function)
+            self.assertEqual(
+                webhook["DONORBOX_SIGNATURE_SECRET_ID"], "nafn/test-webhook"
+            )
+            sync = variables(stack.sync_donations_function)
+            self.assertEqual(sync["DONORBOX_API_SECRET_ID"], "nafn/test-api")
+            self.assertNotIn("DONORBOX_API_SECRET_ID", webhook)
+            self.assertNotIn("DONORBOX_SIGNATURE_SECRET_ID", sync)
+            self.assertFalse(any("SECRET" in key for key in public))
+            self.assertNotIn("{{resolve:secretsmanager:", json.dumps(template))
+            schedules = [
+                r["Properties"]
+                for r in template["Resources"].values()
+                if r["Type"] == "AWS::Scheduler::Schedule"
+            ]
+            self.assertEqual(schedules[0]["State"], "ENABLED")
+            for function, own_secret, other_secret in (
+                (stack.receive_donation_function, "nafn/test-webhook", "nafn/test-api"),
+                (stack.sync_donations_function, "nafn/test-api", "nafn/test-webhook"),
+            ):
+                role_id = stack.get_logical_id(function.role.node.default_child)
+                statements = [
+                    statement
+                    for resource in template["Resources"].values()
+                    if resource["Type"] == "AWS::IAM::Policy"
+                    and {"Ref": role_id} in resource["Properties"]["Roles"]
+                    for statement in resource["Properties"]["PolicyDocument"][
+                        "Statement"
+                    ]
+                ]
+                secret_grants = [
+                    statement
+                    for statement in statements
+                    if "secretsmanager:GetSecretValue" in statement["Action"]
+                ]
+                self.assertEqual(len(secret_grants), 1)
+                grant = json.dumps(secret_grants[0]["Resource"])
+                self.assertIn(own_secret + "-??????", grant)
+                self.assertNotIn(other_secret, grant)
+
+            self.assertEqual(
+                json.loads(public["DONATION_EVENT"])["campaign_id"], "911521"
+            )
+
+    def test_sync_runs_hourly_and_unconfigured_schedule_is_disabled(self):
+        props = self.resource(self.stack.sync_donations_function)["Properties"]
+        self.assertEqual(props["Timeout"], 120)
+        schedules = [
+            r["Properties"]
+            for r in self.template["Resources"].values()
+            if r["Type"] == "AWS::Scheduler::Schedule"
+        ]
+        self.assertEqual(len(schedules), 1)
+        schedule = schedules[0]
+        self.assertEqual(schedule["State"], "DISABLED")
+        self.assertEqual(schedule["ScheduleExpression"], "rate(1 hour)")
+        self.assertEqual(schedule["FlexibleTimeWindow"], {"Mode": "OFF"})
+        self.assertEqual(schedule["Target"]["Input"], "{}")
+        self.assertEqual(
+            schedule["Target"]["RetryPolicy"],
+            {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 2},
+        )
+        function_arn = {
+            "Fn::GetAtt": [
+                self.stack.get_logical_id(
+                    self.stack.sync_donations_function.node.default_child
+                ),
+                "Arn",
+            ]
+        }
+        self.assertEqual(schedule["Target"]["Arn"], function_arn)
+        invoke_statements = [
+            s
+            for s in self.policy_statements(self.stack.sync_donations_function)
+            if s["Action"] == "lambda:InvokeFunction"
+        ]
+        self.assertEqual(invoke_statements, [])
+        self.assertFalse(
+            any(
+                r["Type"] == "AWS::CloudWatch::Alarm"
+                for r in self.template["Resources"].values()
+            )
         )
 
     def test_handlers_receive_only_the_table_names_they_use(self):
@@ -280,6 +466,8 @@ class ApiStackTests(unittest.TestCase):
             "POST /resources": self.stack.create_resource_function,
             "GET /resources": self.stack.list_resources_function,
             "GET /health": self.stack.health_function,
+            "GET /ornaments": self.stack.list_ornaments_function,
+            "POST /donations": self.stack.receive_donation_function,
         }
         self.assertEqual(set(routes), set(expected))
         api_ref = {"Ref": self.stack.get_logical_id(self.stack.api.node.default_child)}
