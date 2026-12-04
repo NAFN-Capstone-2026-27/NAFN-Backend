@@ -10,10 +10,22 @@ ORNAMENTS_TABLE_NAME = "NAFN-Ornaments"
 
 
 class NafnDataStack(Stack):
-    """Owns the DynamoDB tables that every regional API stack reads and writes."""
+    """Owns the DynamoDB tables that every regional API stack reads and writes.
 
-    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+    With `replica_regions`, each table is a multi-region strongly consistent
+    (MRSC) global table with a full replica in this stack's region and in each
+    listed region. MRSC needs exactly three regions, so pass two or none.
+    """
+
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        replica_regions: list[str] | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        self.replica_regions = replica_regions or []
 
         self.partners_table = self._table(
             "NafnPartnersTable", PARTNERS_TABLE_NAME, "partnerId"
@@ -77,4 +89,11 @@ class NafnDataStack(Stack):
             ),
             removal_policy=RemovalPolicy.RETAIN,
             **options,
+            replicas=[
+                dynamodb.ReplicaTableProps(region=region)
+                for region in self.replica_regions
+            ],
+            multi_region_consistency=(
+                dynamodb.MultiRegionConsistency.STRONG if self.replica_regions else None
+            ),
         )

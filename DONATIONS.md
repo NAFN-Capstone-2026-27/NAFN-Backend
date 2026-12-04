@@ -80,6 +80,11 @@ Create them in the dev account **463735866782**, region **us-east-1**, before
 deploying. Use real Donorbox values through the AWS console only. Staging and
 production are not configured with these references.
 
+Donation tables replicate across the configured regions. Public tree reads use
+regional replicas; the webhook and hourly sync run in the primary region only.
+Use the primary regional webhook URL below so latency routing cannot send a
+notification to a region without the Donorbox secrets.
+
 Open a backend PR targeting `main`, then run the **Deploy backend PR to dev**
 GitHub Actions workflow from `main`, with that PR number as `source`.
 For a local deployment with dev credentials, use
@@ -99,7 +104,7 @@ Open a frontend PR targeting `main` to trigger its automatic preview at
 2. Keep Donorbox's anonymous donation option available. It overrides recognition
    permission. Explain that supporters receive an ornament without public amounts.
 3. Register a custom webhook for the target environment's `POST /donations`, for
-   example `https://api.dev.nafn.us/donations`. Select **v2**, `donation.created`,
+   example `https://api-us-east-1.dev.nafn.us/donations`. Select **v2**, `donation.created`,
    and `donation.updated`. Use separate endpoints/signing secrets per environment.
 4. Store that endpoint's signature secret in AWS Secrets Manager through the
    AWS console, as a JSON field named `signatureSecret`. Never commit or paste

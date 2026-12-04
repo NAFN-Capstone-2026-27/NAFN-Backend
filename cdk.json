@@ -24,7 +24,7 @@
         "domain_name": "dev.nafn.us",
         "account": "463735866782",
         "primary_region": "us-east-1",
-        "secondary_regions": [],
+        "secondary_regions": ["us-east-2", "us-west-2"],
         "frontend_preview_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:dev",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:dev",
         "donorbox_signature_secret_name": "nafn/dev/donorbox-webhook",

@@ -52,42 +52,90 @@ class AppEnvironmentTests(unittest.TestCase):
             }
             return stacks, templates
 
-    def test_each_environment_synthesizes_data_and_primary_api_stacks(self):
-        for name, account, domain_name in (
-            ("dev", "463735866782", "dev.nafn.us"),
-            ("staging", "689508754428", "staging.nafn.us"),
-            ("prod", "892077328991", "nafn.us"),
+    def test_each_environment_synthesizes_data_and_regional_api_stacks(self):
+        for name, account, domain_name, regions in (
+            (
+                "dev",
+                "463735866782",
+                "dev.nafn.us",
+                ["us-east-1", "us-east-2", "us-west-2"],
+            ),
+            ("staging", "689508754428", "staging.nafn.us", ["us-east-1"]),
+            ("prod", "892077328991", "nafn.us", ["us-east-1"]),
         ):
             with self.subTest(environment=name):
                 stacks, templates = self.synthesize(name)
+                api_stacks = {f"NAFN-Api-{region}": region for region in regions}
                 self.assertEqual(
                     set(stacks),
-                    {
-                        "NAFN-Frontend",
-                        "NAFN-Data",
-                        "NAFN-Api-us-east-1",
-                        "NAFN-GitHubOidc",
-                    },
+                    {"NAFN-Frontend", "NAFN-Data", "NAFN-GitHubOidc", *api_stacks},
                 )
-                self.assertTrue(
-                    all(
-                        a["environment"] == f"aws://{account}/us-east-1"
-                        for a in stacks.values()
+                for stack, artifact in stacks.items():
+                    region = api_stacks.get(stack, "us-east-1")
+                    self.assertEqual(
+                        artifact["environment"], f"aws://{account}/{region}"
                     )
-                )
-                self.assertIn("NAFN-Data", stacks["NAFN-Api-us-east-1"]["dependencies"])
-                self.assert_api_domains(templates["NAFN-Api-us-east-1"], domain_name)
-                api = templates["NAFN-Api-us-east-1"]["Resources"]["NafnApi5CAE70CD"]
-                cors = api["Properties"]["CorsConfiguration"]
-                self.assertEqual(cors["AllowOrigins"], ["*"])
-                self.assertEqual(
-                    set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"}
-                )
+                for stack, region in api_stacks.items():
+                    template = templates[stack]
+                    self.assertIn("NAFN-Data", stacks[stack]["dependencies"])
+                    self.assert_api_domains(template, domain_name, region)
+                    # Only a multi-region environment has somewhere to fail over to.
+                    Template.from_json(template).resource_count_is(
+                        "AWS::Route53::HealthCheck", 1 if len(regions) > 1 else 0
+                    )
+                    donation_functions = {
+                        r["Properties"]["Handler"]: r["Properties"]["Environment"][
+                            "Variables"
+                        ]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"]["Handler"]
+                        in (
+                            "receive_donation.handler",
+                            "sync_donations.handler",
+                            "list_ornaments.handler",
+                        )
+                    }
+                    for variables in donation_functions.values():
+                        self.assertEqual(
+                            json.loads(variables["DONATION_EVENT"])["campaign_id"],
+                            "911521",
+                        )
+                    integration_enabled = name == "dev" and region == "us-east-1"
+                    self.assertEqual(
+                        "DONORBOX_SIGNATURE_SECRET_ID"
+                        in donation_functions["receive_donation.handler"],
+                        integration_enabled,
+                    )
+                    self.assertEqual(
+                        "DONORBOX_API_SECRET_ID"
+                        in donation_functions["sync_donations.handler"],
+                        integration_enabled,
+                    )
+                    schedule = next(
+                        r["Properties"]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Scheduler::Schedule"
+                    )
+                    self.assertEqual(
+                        schedule["State"],
+                        "ENABLED" if integration_enabled else "DISABLED",
+                    )
+                    api = template["Resources"]["NafnApi5CAE70CD"]
+                    cors = api["Properties"]["CorsConfiguration"]
+                    self.assertEqual(cors["AllowOrigins"], ["*"])
+                    self.assertEqual(
+                        set(cors["AllowHeaders"]), {"Content-Type", "Idempotency-Key"}
+                    )
+                for table in templates["NAFN-Data"]["Resources"].values():
+                    self.assertEqual(
+                        {r["Region"] for r in table["Properties"]["Replicas"]},
+                        set(regions),
+                    )
 
     def test_secondary_regions_stop_synthesis(self):
         invalid = "secondary_regions must be empty or list two regions"
         cases = (
-            (["us-east-2", "us-west-2"], "Multi-region deployment is not implemented"),
             (["us-east-2"], invalid),
             (["us-east-2", "us-west-2", "us-west-1"], invalid),
             (["us-east-2", "us-east-2"], invalid),
@@ -104,9 +152,76 @@ class AppEnvironmentTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertFalse((Path(out) / "manifest.json").exists())
 
-    def assert_api_domains(self, template, domain_name):
+    def test_secondary_regions_add_replicas_and_an_api_stack_per_region(self):
+        regions = ["us-east-1", "us-east-2", "us-west-2"]
+        dev = {**self.config["dev"], "secondary_regions": regions[1:]}
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_app("dev", {"dev": dev}, directory).check_returncode()
+            root = Path(directory)
+            manifest = json.loads((root / "manifest.json").read_text())
+            stacks = {
+                name: artifact
+                for name, artifact in manifest["artifacts"].items()
+                if artifact["type"] == "aws:cloudformation:stack"
+            }
+            templates = {
+                name: json.loads(
+                    (root / artifact["properties"]["templateFile"]).read_text()
+                )
+                for name, artifact in stacks.items()
+            }
+        api_stacks = [f"NAFN-Api-{region}" for region in regions]
+        self.assertEqual(
+            set(stacks), {"NAFN-Frontend", "NAFN-Data", "NAFN-GitHubOidc", *api_stacks}
+        )
+        for region in regions:
+            name = f"NAFN-Api-{region}"
+            with self.subTest(stack=name):
+                self.assertEqual(
+                    stacks[name]["environment"], f"aws://463735866782/{region}"
+                )
+                checks = [
+                    r["Properties"]["HealthCheckConfig"]
+                    for r in templates[name]["Resources"].values()
+                    if r["Type"] == "AWS::Route53::HealthCheck"
+                ]
+                self.assertEqual(
+                    [c["FullyQualifiedDomainName"] for c in checks],
+                    [f"api-{region}.dev.nafn.us"],
+                )
+        for name in api_stacks:
+            self.assertEqual(
+                {d for d in stacks[name]["dependencies"] if not d.endswith(".assets")},
+                {"NAFN-Data"},
+            )
+        for table in templates["NAFN-Data"]["Resources"].values():
+            props = table["Properties"]
+            self.assertEqual(props["MultiRegionConsistency"], "STRONG")
+            self.assertEqual({r["Region"] for r in props["Replicas"]}, set(regions))
+        statements = [
+            statement
+            for r in templates["NAFN-GitHubOidc"]["Resources"].values()
+            if r["Type"] == "AWS::IAM::Policy"
+            for statement in r["Properties"]["PolicyDocument"]["Statement"]
+            if statement["Action"] == "sts:AssumeRole"
+        ]
+        self.assertEqual(len(statements), 1)
+        roles = {
+            part["Fn::Join"][1][2].rsplit(":role/", 1)[1]
+            for part in statements[0]["Resource"]
+        }
+        self.assertEqual(
+            roles,
+            {
+                f"cdk-hnb659fds-{purpose}-role-463735866782-{region}"
+                for region in regions
+                for purpose in ("deploy", "file-publishing", "lookup")
+            },
+        )
+
+    def assert_api_domains(self, template, domain_name, region):
         shared = f"api.{domain_name}"
-        regional = f"api-us-east-1.{domain_name}"
+        regional = f"api-{region}.{domain_name}"
         assertions = Template.from_json(template)
         assertions.has_resource_properties(
             "AWS::CertificateManager::Certificate",
@@ -128,8 +243,8 @@ class AppEnvironmentTests(unittest.TestCase):
             {
                 "Name": f"{shared}.",
                 "Type": "A",
-                "Region": "us-east-1",
-                "SetIdentifier": "us-east-1",
+                "Region": region,
+                "SetIdentifier": region,
             },
         )
         assertions.has_resource_properties(

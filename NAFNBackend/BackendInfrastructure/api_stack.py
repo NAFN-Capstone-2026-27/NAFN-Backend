@@ -38,6 +38,11 @@ class NafnApiStack(Stack):
     set identifier is this stack's region, so other regions can add their own.
     `api-<region>.<domain_name>` always reaches this region, so health checks
     and tests can target one region regardless of latency routing.
+
+    With `enable_health_check`, a Route 53 health check calls `/health` on the
+    regional hostname and removes this region from the latency record's answers
+    while it fails. A single region has nowhere to fail over to, so it skips the
+    check and its cost.
     """
 
     def __init__(
@@ -51,6 +56,7 @@ class NafnApiStack(Stack):
         donation_event: dict | None = None,
         donorbox_signature_secret_name: str | None = None,
         donorbox_api_secret_name: str | None = None,
+        enable_health_check: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -113,6 +119,20 @@ class NafnApiStack(Stack):
             validation=acm.CertificateValidation.from_dns(hosted_zone),
         )
         api_domain = self._domain("ApiDomain", self.api_domain_name, certificate)
+        health_check = None
+        if enable_health_check:
+            # Checkers in several AWS regions call every 30 seconds. Three failed
+            # calls in a row from most of them mark the region unhealthy.
+            health_check = route53.HealthCheck(
+                self,
+                "ApiHealthCheck",
+                type=route53.HealthCheckType.HTTPS,
+                fqdn=self.regional_api_domain_name,
+                resource_path="/health",
+                enable_sni=True,
+                request_interval=Duration.seconds(30),
+                failure_threshold=3,
+            )
         route53.ARecord(
             self,
             "ApiLatencyRecord",
@@ -120,6 +140,7 @@ class NafnApiStack(Stack):
             record_name=f"{self.api_domain_name}.",
             region=self.region,
             set_identifier=self.region,
+            health_check=health_check,
             target=route53.RecordTarget.from_alias(
                 route53_targets.ApiGatewayv2DomainProperties(
                     api_domain.regional_domain_name, api_domain.regional_hosted_zone_id
