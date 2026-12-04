@@ -33,6 +33,7 @@ def fetch_page(campaign_id, page, credentials):
         headers={
             "Authorization": f"Basic {authorization}",
             "Accept": "application/json",
+            "User-Agent": "NAFN-DonationSync/1.0",
         },
     )
     observed = datetime.now(UTC).isoformat(timespec="microseconds")

@@ -102,6 +102,10 @@ class SyncTests(unittest.TestCase):
         )
         self.assertEqual(self.store.process.call_count, 101)
         self.assertIn("campaign_id=911521", fetch.call_args_list[0].args[0].full_url)
+        self.assertEqual(
+            fetch.call_args_list[0].args[0].get_header("User-agent"),
+            "NAFN-DonationSync/1.0",
+        )
         self.assertIn("page=2", fetch.call_args_list[1].args[0].full_url)
         self.assertIn("per_page=100", fetch.call_args_list[1].args[0].full_url)
         self.assertTrue(
