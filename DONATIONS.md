@@ -9,9 +9,9 @@ backup to webhook delivery. No Zapier workflow is needed.
 
 Edit `donation_event.json` to change the campaign, event dates, fundraising goal,
 or ornament capacity. Current settings are campaign **911521**, a **$100 USD**
-goal, and December 1, 2026 through January 1, 2027 in **America/Denver**.
+goal, and November 30, 2026 through January 1, 2027 in **America/Denver**.
 The start is inclusive; the end is exclusive. These boundaries convert to
-`2026-12-01T07:00:00+00:00` and `2027-01-01T07:00:00+00:00`.
+`2026-11-30T07:00:00+00:00` and `2027-01-01T07:00:00+00:00`.
 
 `app.py` supplies these settings to every environment. An environment's
 `donation_event` object in `cdk.json` can override them; `{}` disables the event.

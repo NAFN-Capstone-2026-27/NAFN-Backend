@@ -71,7 +71,7 @@ base URL; there is no `/api` prefix.
     "totalRaised": 25,
     "donorCount": 1,
     "slotCount": 40,
-    "start": "2026-12-01T07:00:00+00:00",
+    "start": "2026-11-30T07:00:00+00:00",
     "end": "2027-01-01T07:00:00+00:00",
     "timezone": "America/Denver"
   },
