@@ -1,0 +1,202 @@
+# Donation tree MVP
+
+The existing Donorbox campaign remains the payment system. Signed v2 webhooks
+update local records; the website polls `GET /ornaments` every 30 seconds while
+visible. An hourly Lambda reconciles the campaign through the Donorbox API as a
+backup to webhook delivery. No Zapier workflow is needed.
+
+## Event settings
+
+Edit `donation_event.json` to change the campaign, event dates, fundraising goal,
+or ornament capacity. Current settings are campaign **911521**, a **$100 USD**
+goal, and December 1, 2026 through January 1, 2027 in **America/Denver**.
+The start is inclusive; the end is exclusive. These boundaries convert to
+`2026-12-01T07:00:00+00:00` and `2027-01-01T07:00:00+00:00`.
+
+`app.py` supplies these settings to every environment. An environment's
+`donation_event` object in `cdk.json` can override them; `{}` disables the event.
+Deploy the backend after editing configuration. A new year's event must get a new `event_id`.
+After changing an existing window, rerun the import to re-evaluate eligibility.
+
+The MVP accepts USD payments only, including successful recurring installments
+dated within the window. Other currencies, pending/failed payments, and fully
+refunded gifts do not count. Partial refunds subtract from the gross gift;
+payment processing fees are not subtracted. Donations through any link to the
+configured campaign qualify, not just the website's embedded form.
+
+## Storage and consistency
+
+Both new tables use `eventId` as their partition key, so event reads query the
+base table directly with strong consistency instead of using a scan or GSI:
+
+| Table | Sort key | Items |
+| --- | --- | --- |
+| `NAFN-Donations` | `donationId` | One normalized payment per event and Donorbox donation ID |
+| `NAFN-Ornaments` | `ornamentKey` | `DONOR#<id>` identities/positions and internal `SLOT#<number>` reservations |
+
+Tables use on-demand billing, recovery, retention on stack deletion, and deletion
+protection. Deploy the data stack before the API stack, as the existing app does.
+The public Lambda has Query permissions; the webhook and sync writers can change donation data.
+No existing partner/resource tables are modified.
+
+Conditional writes prevent older v2 notifications from replacing newer records.
+Versions order by event creation timestamp and then numeric event ID. Imports use
+the time each API page request started as a snapshot version. Equal-version
+retries leave the payment unchanged but complete any missing ornament assignment.
+
+An ornament has an opaque random public ID and a permanent slot. Slot reservations
+are never deleted or reassigned. Conditional claims allow concurrent donors and
+retries to finish without cross-table transactions. When capacity is exhausted,
+supporters retain an ornament identity with no position and still count toward
+progress. The MVP frontend has no separate supporter list, so add matching
+frontend coordinates before raising capacity.
+Increasing capacity and rerunning the import assigns additional available slots.
+
+Names, visibility, donor count, and totals are derived from stored payments when
+read, rather than maintained as counters or duplicated mutable ornament fields.
+This avoids stale counters/names after refunds or interrupted webhook processing.
+Any anonymous qualifying gift makes that donor's entire ornament anonymous.
+For named donors, the latest qualifying gift supplies the display name. Missing
+permission defaults to anonymous. Email, address, complete webhook bodies, and
+individual donor amounts are not returned publicly. Contact details and raw
+payloads are not persisted in the donation tables.
+
+A public request queries the payments and ornament identities separately; it is
+not a transactional snapshot. A request concurrent with processing can briefly
+show a total before its new ornament appears. The next refresh catches up.
+Strong event reads and per-request aggregation are deliberately simple for this
+small campaign; consider a cached public snapshot if traffic or data grows.
+
+## Development deployment
+
+The dev environment already references these secret names in `cdk.json`:
+
+| Secret name | JSON keys |
+| --- | --- |
+| `nafn/dev/donorbox-webhook` | `signatureSecret` |
+| `nafn/dev/donorbox-api` | `email`, `apiKey` |
+
+Create them in the dev account **463735866782**, region **us-east-1**, before
+deploying. Use real Donorbox values through the AWS console only. Staging and
+production are not configured with these references.
+
+Open a backend PR targeting `main`, then run the **Deploy backend PR to dev**
+GitHub Actions workflow from `main`, with that PR number as `source`.
+For a local deployment with dev credentials, use
+`cdk deploy --all -c env=dev`. This creates the tables, API handlers, and hourly
+schedule together. It updates the shared dev environment.
+
+Open a frontend PR targeting `main` to trigger its automatic preview at
+`https://pr-<frontend-PR-number>.dev.nafn.us/donate`. Its `dev` environment's
+`API_BASE_URL` variable must point to `https://api.dev.nafn.us`.
+
+## Donorbox setup
+
+1. In campaign 911521, add these custom questions with labels matching the event
+   configuration exactly:
+   - `May we display your name on our Christmas tree?` - Yes/No selection.
+   - `Name to display on your ornament` - optional text.
+2. Keep Donorbox's anonymous donation option available. It overrides recognition
+   permission. Explain that supporters receive an ornament without public amounts.
+3. Register a custom webhook for the target environment's `POST /donations`, for
+   example `https://api.dev.nafn.us/donations`. Select **v2**, `donation.created`,
+   and `donation.updated`. Use separate endpoints/signing secrets per environment.
+4. Store that endpoint's signature secret in AWS Secrets Manager through the
+   AWS console, as a JSON field named `signatureSecret`. Never commit or paste
+   the secret into source, chat, frontend variables, or command output.
+5. Set the environment's `donorbox_signature_secret_name` in `cdk.json` to the
+   secret's name, then deploy the backend. Only the secret name is stored in
+   Lambda configuration. The webhook reads its value at runtime with a scoped
+   IAM grant and caches it for up to five minutes per warm execution environment.
+   Rotation takes effect on the next cache refresh without redeployment.
+6. Verify a signed donation event in development before configuring production.
+   Check that one payment produces one ornament and repeats keep its position.
+
+Without a signature secret the webhook fails closed with 503. It never falls
+back to accepting unsigned requests. A missing/invalid signature returns 401;
+signed invalid v2 data returns 400. The signature covers the exact original body
+and timestamp. Requests more than 60 seconds old or in the future are rejected.
+Database failures propagate as 5xx; an operator can rerun the import for recovery.
+
+Donorbox usually dispatches webhooks promptly, but documents delays of up to
+approximately an hour at peak processing times. The public page adds up to one
+polling interval. Do not promise immediate ornament placement.
+
+References: [webhook setup and payloads](https://donorbox.zendesk.com/hc/en-us/articles/4733681068820-Custom-Webhooks),
+[signature verification](https://donorbox.zendesk.com/hc/en-us/articles/17982194843028-Verify-Donorbox-webhook-notifications),
+[API and filters](https://github.com/donorbox/donorbox-api).
+
+## Initial import, hourly sync, and manual recovery
+
+The `sync_donations.handler` Lambda is both the initial importer and hourly
+reconciliation job. There is no separate import script or public sync route.
+It uses the same normalization, conditional writes, and slot allocation as the
+webhook. It fetches the complete campaign in pages of 100 so date corrections
+and refunds on known records can be repaired. Historical out-of-window gifts
+are not newly imported. Rerunning does not duplicate gifts or ornament slots.
+
+1. In the target AWS account/region, create a separate Secrets Manager secret
+   through the console with JSON string fields `email` (Donorbox organization
+   login email) and `apiKey` (API key). Use the standard AWS-managed encryption
+   key; a custom KMS key would also need an explicit decrypt grant.
+2. Set `donorbox_api_secret_name` in that environment's `cdk.json` configuration
+   to the secret name and deploy. The sync Lambda can read this API secret;
+   the webhook can read only its own signing secret. Values never enter the
+   synthesized template or Lambda environment. Runtime values are cached for
+   up to five minutes; failed refreshes propagate rather than use expired values.
+3. Deployment enables an EventBridge Scheduler **rate of one hour** when both
+   the event and API secret name are configured. Otherwise the schedule is
+   disabled. The sync uses a two-minute timeout for this low-volume campaign.
+   Scheduler delivery and Lambda execution each allow two retries, with a
+   one-hour maximum event age.
+4. For the initial import, open the function named by the stack's
+   `DonationSyncFunctionName` output in the AWS Lambda console and invoke it with
+   a test event containing **`{}`**. This immediately performs the same work as
+   a scheduled run. No credentials belong in the event. The event must be a
+   plain object, not the HTTP API test format.
+
+Alternatively, invoke it through the CLI using the target environment's profile:
+
+```bash
+aws lambda invoke --function-name <DonationSyncFunctionName-output> \
+  --invocation-type RequestResponse --cli-binary-format raw-in-base64-out \
+  --payload '{}' /tmp/donation-sync-result.json
+```
+
+Check the CLI response for `FunctionError` and inspect the result file. A
+`status: complete` response includes per-invocation page and record counts.
+Every run starts at page one. Execution failures are retried for asynchronous
+runs; a failed synchronous console/CLI run can be invoked again safely.
+The schedule keeps running after the event window to catch later refunds.
+
+No failure alarms or notification infrastructure are included. Lambda logs and
+invocation errors remain available for manual investigation. After import, verify
+`GET /ornaments`, then make a test donation and check the webhook updates the same
+records. Confirm that running the sync again preserves totals and ornament IDs.
+
+## Local checks
+
+```bash
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+cdk synth -c env=dev --output /tmp/nafn-donation-tree-synth
+```
+
+Donation tests use Moto with isolated in-memory tables and test-only signatures;
+they make no live AWS or Donorbox requests. Coverage includes replay rejection,
+runtime cache refresh, paginated sync, duplicate/stale
+delivery, date boundaries, refunds, privacy, concurrent slot
+claims, overflow, and partial-write recovery.
+
+For an optional reproducible IAM analysis of the new SDK calls:
+
+```bash
+uvx iam-policy-autopilot@latest generate-policies \
+  NAFNBackend/BackendInfrastructure/lambda/donations.py \
+  --region us-east-1 --account 463735866782 --service-hints dynamodb --pretty
+```
+
+Use the selected environment's account when reviewing grants. The CDK grants
+are scoped to the two exact table ARNs; no wildcard table writes are granted.

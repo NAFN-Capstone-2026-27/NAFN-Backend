@@ -27,8 +27,11 @@ base URL; there is no `/api` prefix.
 | GET | `/partners` | 200, `{ "partners": [...] }` |
 | POST | `/resources` | 201, created resource object |
 | GET | `/resources` | 200, `{ "resources": [...] }` |
+| GET | `/ornaments` | 200, public ornaments and event progress |
+| POST | `/donations` | 200, Donorbox webhook processing result |
 
-- The API is not secure for now: it has no authentication or authorization.
+- Partner/resource routes have no authentication or authorization. `POST /donations`
+  requires Donorbox signature verification; `GET /ornaments` is public.
 - Use GET/POST and `Content-Type: application/json`. Do not send cookies with
   `credentials: "include"`; credentialed CORS is not enabled.
 - Send JSON objects. Unknown fields,
@@ -50,6 +53,52 @@ base URL; there is no `/api` prefix.
   the serving region. Frontends should not call it.
 - There are no update/delete endpoints or individual-record GET endpoints.
   Partner links do not grant ownership or editing permissions.
+
+## Donation tree
+
+`GET /ornaments` returns the configured event's public supporter representation:
+
+```json
+{
+  "ornaments": [
+    { "ornamentId": "opaque-public-id", "displayName": "Jane S.", "slot": 0 }
+  ],
+  "event": {
+    "id": "christmas-2026",
+    "name": "Christmas Giving",
+    "currency": "USD",
+    "goal": 100,
+    "totalRaised": 25,
+    "donorCount": 1,
+    "slotCount": 40,
+    "start": "2026-12-01T07:00:00+00:00",
+    "end": "2027-01-01T07:00:00+00:00",
+    "timezone": "America/Denver"
+  },
+  "updatedAt": "2026-12-04T10:00:00+00:00"
+}
+```
+
+Slots are zero-based indexes into the frontend's static layout. `slot: null`
+means that supporter counts toward progress but has no visible ornament until
+capacity is added. The MVP has no separate supporter list.
+There is one ornament per donor per event, even for repeat donations. The API
+returns all ornaments for this small event without pagination or filters.
+No donor contact details, Donorbox donor IDs, or individual amounts are public.
+Responses use `Cache-Control: no-store`; the page refreshes every 30 seconds.
+If the event is disabled, the response is `{"ornaments":[],"event":null}`.
+
+`POST /donations` is exclusively for Donorbox v2 notifications, not browser
+submissions. Supply the provider's original body and `Donorbox-Signature` header.
+Supported events are `donation.created` and `donation.updated`. Responses are
+200 with `{"status":"processed"}` or `{"status":"ignored"}`, 401 for invalid
+signatures, 400 for signed malformed events, and 503 when unconfigured. Writes
+are idempotent by event/donation ID; duplicates also repair partial processing.
+Only the configured campaign and eligible payments affect public totals.
+
+See [DONATIONS.md](DONATIONS.md) for configuration, privacy rules, storage,
+date boundaries, refunds, runtime secrets, initial import, hourly sync, and manual
+recovery. The sync is an AWS-invoked Lambda, not an HTTP endpoint.
 
 ## Partners
 

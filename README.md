@@ -2,6 +2,9 @@
 
 AWS CDK (Python) infrastructure for NAFN.
 
+The donation tree MVP, event settings, Donorbox webhook configuration, and manual
+import and hourly sync workflows are documented in [DONATIONS.md](DONATIONS.md).
+
 ## Stacks
 
 - **FrontendStack** (`NAFNBackend/FrontendInfrastructure/frontend_stack.py`) hosts the static frontend:

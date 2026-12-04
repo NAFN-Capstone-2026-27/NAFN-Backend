@@ -27,6 +27,8 @@
         "secondary_regions": [],
         "frontend_preview_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:dev",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:dev",
+        "donorbox_signature_secret_name": "nafn/dev/donorbox-webhook",
+        "donorbox_api_secret_name": "nafn/dev/donorbox-api",
         "cors_allow_origins": ["*"]
       },
       "prod": {

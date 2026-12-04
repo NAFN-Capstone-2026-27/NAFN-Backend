@@ -5,6 +5,8 @@ from constructs import Construct
 PARTNERS_TABLE_NAME = "NAFN-Partners"
 RESOURCES_TABLE_NAME = "NAFN-Resources"
 PARTNER_EIN_RESERVATIONS_TABLE_NAME = "NAFN-PartnerEinReservations"
+DONATIONS_TABLE_NAME = "NAFN-Donations"
+ORNAMENTS_TABLE_NAME = "NAFN-Ornaments"
 
 
 class NafnDataStack(Stack):
@@ -33,6 +35,15 @@ class NafnDataStack(Stack):
             "ein",
         )
 
+        self.donations_table = self._event_table(
+            "NafnDonationsTable", DONATIONS_TABLE_NAME, "donationId"
+        )
+        self.ornaments_table = self._event_table(
+            "NafnOrnamentsTable", ORNAMENTS_TABLE_NAME, "ornamentKey"
+        )
+        CfnOutput(self, "DonationsTableName", value=self.donations_table.table_name)
+        CfnOutput(self, "OrnamentsTableName", value=self.ornaments_table.table_name)
+
         CfnOutput(self, "PartnersTableName", value=self.partners_table.table_name)
         CfnOutput(self, "ResourcesTableName", value=self.resources_table.table_name)
         CfnOutput(
@@ -41,7 +52,18 @@ class NafnDataStack(Stack):
             value=self.partner_ein_reservations_table.table_name,
         )
 
-    def _table(self, construct_id, table_name, key):
+    def _event_table(self, construct_id, table_name, sort_key):
+        return self._table(
+            construct_id,
+            table_name,
+            "eventId",
+            sort_key=dynamodb.Attribute(
+                name=sort_key, type=dynamodb.AttributeType.STRING
+            ),
+            deletion_protection=True,
+        )
+
+    def _table(self, construct_id, table_name, key, **options):
         return dynamodb.TableV2(
             self,
             construct_id,
@@ -54,4 +76,5 @@ class NafnDataStack(Stack):
                 point_in_time_recovery_enabled=True
             ),
             removal_policy=RemovalPolicy.RETAIN,
+            **options,
         )
