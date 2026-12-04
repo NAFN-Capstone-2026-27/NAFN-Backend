@@ -62,9 +62,12 @@ Increasing capacity and rerunning the import assigns additional available slots.
 Names, visibility, donor count, and totals are derived from stored payments when
 read, rather than maintained as counters or duplicated mutable ornament fields.
 This avoids stale counters/names after refunds or interrupted webhook processing.
-Any anonymous qualifying gift makes that donor's entire ornament anonymous.
-For named donors, the latest qualifying gift supplies the display name. Missing
-permission defaults to anonymous. Email, address, complete webhook bodies, and
+The latest qualifying gift determines the ornament's display name and anonymity.
+A newer anonymous gift hides the name; a later gift with permission can show it
+again. Two named gifts use the newer gift's display name. Donation date determines
+which gift is newer (numeric donation ID breaks a timestamp tie), regardless of
+webhook arrival or sync order. Fully refunded or otherwise ineligible gifts do
+not determine recognition. Missing permission defaults to anonymous. Email, address, complete webhook bodies, and
 individual donor amounts are not returned publicly. Contact details and raw
 payloads are not persisted in the donation tables.
 

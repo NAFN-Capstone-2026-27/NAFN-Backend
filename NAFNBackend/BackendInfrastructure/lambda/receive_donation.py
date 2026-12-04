@@ -1,7 +1,6 @@
 """POST /donations: authenticated Donorbox v2 notifications only."""
 
 import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -40,15 +39,13 @@ def handler(event, context):
             if event.get("isBase64Encoded")
             else raw.encode()
         )
-    except (ValueError, binascii.Error, AttributeError):
+    except (ValueError, AttributeError):
         return json_response(400, {"error": "Invalid request body."})
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     if not verify_signature(body, headers.get("donorbox-signature"), secret):
         return json_response(401, {"error": "Invalid Donorbox signature."})
     try:
         payload = json.loads(body)
-        if not isinstance(payload, dict):
-            raise ValueError("Use Donorbox webhook version v2.")
         if payload.get("event_name") not in ("donation.created", "donation.updated"):
             return json_response(200, {"status": "ignored"})
         event_id = int(payload["event_id"])
@@ -57,6 +54,6 @@ def handler(event, context):
         version = f"{timestamp(payload['created_at']).isoformat(timespec='microseconds')}#{event_id:020d}"
         # Processing validates before writing; AWS failures propagate for retry.
         status = DonationStore(config).process(payload["donation"], version)
-    except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError):
+    except (ValueError, TypeError, KeyError, AttributeError):
         return json_response(400, {"error": "Invalid Donorbox v2 donation event."})
     return json_response(200, {"status": status})

@@ -196,18 +196,15 @@ class DonationStore:
             gifts = grouped.get(ornament["donorId"], [])
             if not gifts:
                 continue
-            # Any anonymous qualifying gift keeps this donor anonymous. A newer
-            # named gift cannot accidentally publish an earlier private donor.
-            anonymous = any(gift["anonymous"] for gift in gifts)
+            # The latest qualifying gift controls recognition; updates arriving
+            # out of order must not replace a newer donation's choice.
             latest = max(
-                gifts, key=lambda gift: (gift["donationDate"], gift["donationId"])
+                gifts, key=lambda gift: (gift["donationDate"], int(gift["donationId"]))
             )
             public.append(
                 {
                     "ornamentId": ornament["ornamentId"],
-                    "displayName": "Anonymous supporter"
-                    if anonymous
-                    else latest["displayName"],
+                    "displayName": latest["displayName"],
                     "slot": ornament.get("slot"),
                 }
             )

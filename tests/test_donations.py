@@ -179,12 +179,84 @@ class DonationsTests(unittest.TestCase):
             "private@example.com", str(self.store._items(self.store.donations))
         )
 
-    def test_anonymous_repeat_gift_keeps_entire_ornament_anonymous(self):
+    def test_newer_anonymous_gift_hides_name_without_moving_ornament(self):
         self.store.process(gift(), VERSION)
-        self.store.process(gift(2, anonymous_donation=True), VERSION)
+        original = self.public()["ornaments"][0]
+        self.store.process(
+            gift(2, anonymous_donation=True, donation_date="2026-12-04T20:00:00Z"),
+            VERSION,
+        )
+        ornament = self.public()["ornaments"][0]
+        self.assertEqual(ornament["displayName"], "Anonymous supporter")
+        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
+        self.assertEqual(ornament["slot"], original["slot"])
+        self.assertEqual(self.public()["event"]["totalRaised"], 50)
+
+    def test_later_named_gift_can_replace_earlier_anonymous_choice(self):
+        self.store.process(gift(anonymous_donation=True), VERSION)
+        original = self.public()["ornaments"][0]
+        self.store.process(gift(2, donation_date="2026-12-04T20:00:00Z"), VERSION)
+        ornament = self.public()["ornaments"][0]
+        self.assertEqual(ornament["displayName"], "Jane S.")
+        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
+        self.assertEqual(ornament["slot"], original["slot"])
+
+    def test_two_names_use_latest_donation_even_if_older_gift_arrives_last(self):
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                questions=[
+                    {"question": config_module.CONSENT_QUESTION, "answer": "Yes"},
+                    {
+                        "question": config_module.DISPLAY_NAME_QUESTION,
+                        "answer": "New name",
+                    },
+                ],
+            ),
+            VERSION,
+        )
+        self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "New name")
+        self.assertEqual(self.public()["event"]["donorCount"], 1)
+
+    def test_same_timestamp_uses_numeric_donation_id_for_latest_choice(self):
+        self.store.process(gift(9, anonymous_donation=True), VERSION)
+        self.store.process(gift(10), VERSION)
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+
+    def test_latest_missing_permission_stays_anonymous_despite_custom_name(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                questions=[
+                    {
+                        "question": config_module.DISPLAY_NAME_QUESTION,
+                        "answer": "Unapproved name",
+                    },
+                ],
+            ),
+            VERSION,
+        )
         self.assertEqual(
             self.public()["ornaments"][0]["displayName"], "Anonymous supporter"
         )
+
+    def test_refunded_latest_gift_does_not_control_recognition(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(
+            gift(
+                2,
+                donation_date="2026-12-04T20:00:00Z",
+                anonymous_donation=True,
+                amount_refunded="25.00",
+            ),
+            VERSION,
+        )
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
 
     def test_retry_repairs_donation_saved_before_ornament_creation(self):
         with patch.object(
