@@ -88,12 +88,8 @@ for region in [primary_region, *secondary_regions]:
             "donation_event",
             json.loads((Path(__file__).parent / "donation_event.json").read_text()),
         ),
-        # Keep Donorbox writes and the hourly job in the primary region.
-        donorbox_signature_secret_name=(
-            config.get("donorbox_signature_secret_name")
-            if region == primary_region
-            else None
-        ),
+        donorbox_signature_secret_name=config.get("donorbox_signature_secret_name"),
+        # API requests can reach any region; the reconciliation job runs once.
         donorbox_api_secret_name=(
             config.get("donorbox_api_secret_name") if region == primary_region else None
         ),

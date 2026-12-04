@@ -105,7 +105,7 @@ class AppEnvironmentTests(unittest.TestCase):
                     self.assertEqual(
                         "DONORBOX_SIGNATURE_SECRET_ID"
                         in donation_functions["receive_donation.handler"],
-                        integration_enabled,
+                        name == "dev",
                     )
                     self.assertEqual(
                         "DONORBOX_API_SECRET_ID"

@@ -80,10 +80,23 @@ Create them in the dev account **463735866782**, region **us-east-1**, before
 deploying. Use real Donorbox values through the AWS console only. Staging and
 production are not configured with these references.
 
-Donation tables replicate across the configured regions. Public tree reads use
-regional replicas; the webhook and hourly sync run in the primary region only.
-Use the primary regional webhook URL below so latency routing cannot send a
-notification to a region without the Donorbox secrets.
+Donation tables replicate across the configured regions, and the webhook and
+public tree reads work in every region. Only the hourly sync and its API
+credentials stay in the primary region.
+
+Before deployment, replicate **only `nafn/dev/donorbox-webhook`** to **us-east-2**
+(Ohio) and **us-west-2** (Oregon). In the Secrets Manager console in us-east-1,
+open the secret, choose **Replication > Replicate secret**, and add both regions
+with their default AWS-managed encryption keys. Wait until both replicas report
+successful replication. Secrets Manager keeps the same secret name and propagates
+future value updates. Do not create separate webhook endpoints per region or
+manually maintain separate signing secrets. Keep `nafn/dev/donorbox-api` only in
+us-east-1. For other environments, replicate their webhook secret to every
+configured secondary region before enabling webhook delivery.
+
+Secret creation and replication are managed through the AWS console; CDK imports
+the regional secrets by name and grants each webhook access to its local copy.
+No secret values are read during synthesis or placed in templates.
 
 Open a backend PR targeting `main`, then run the **Deploy backend PR to dev**
 GitHub Actions workflow from `main`, with that PR number as `source`.
@@ -104,7 +117,7 @@ Open a frontend PR targeting `main` to trigger its automatic preview at
 2. Keep Donorbox's anonymous donation option available. It overrides recognition
    permission. Explain that supporters receive an ornament without public amounts.
 3. Register a custom webhook for the target environment's `POST /donations`, for
-   example `https://api-us-east-1.dev.nafn.us/donations`. Select **v2**, `donation.created`,
+   example `https://api.dev.nafn.us/donations`. Select **v2**, `donation.created`,
    and `donation.updated`. Use separate endpoints/signing secrets per environment.
 4. Store that endpoint's signature secret in AWS Secrets Manager through the
    AWS console, as a JSON field named `signatureSecret`. Never commit or paste
@@ -116,6 +129,10 @@ Open a frontend PR targeting `main` to trigger its automatic preview at
    Rotation takes effect on the next cache refresh without redeployment.
 6. Verify a signed donation event in development before configuring production.
    Check that one payment produces one ornament and repeats keep its position.
+   The shared hostname can route to any healthy region, so all regional signing
+   secret replicas must be ready before enabling the endpoint. If replacing the
+   old primary-only endpoint, store the new endpoint's signing secret in the
+   primary secret and allow replication/cache refresh before enabling it.
 
 Without a signature secret the webhook fails closed with 503. It never falls
 back to accepting unsigned requests. A missing/invalid signature returns 401;
@@ -173,6 +190,15 @@ Check the CLI response for `FunctionError` and inspect the result file. A
 Every run starts at page one. Execution failures are retried for asynchronous
 runs; a failed synchronous console/CLI run can be invoked again safely.
 The schedule keeps running after the event window to catch later refunds.
+
+For regional verification, read `/ornaments` through each of
+`https://api-us-east-1.dev.nafn.us`, `https://api-us-east-2.dev.nafn.us`, and
+`https://api-us-west-2.dev.nafn.us` after a donation. Inspect each regional
+webhook Lambda's environment for `DONORBOX_SIGNATURE_SECRET_ID`; only the primary
+sync Lambda should have `DONORBOX_API_SECRET_ID` and an enabled hourly schedule.
+Unsigned POST requests should return 401 from every regional `/donations` route.
+This checks regional wiring; an end-to-end failover test also requires a valid
+signed event reaching a secondary region while the primary is unavailable.
 
 No failure alarms or notification infrastructure are included. Lambda logs and
 invocation errors remain available for manual investigation. After import, verify
