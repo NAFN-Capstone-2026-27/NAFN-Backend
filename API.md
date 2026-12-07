@@ -39,14 +39,16 @@ base URL; there is no `/api` prefix.
 - Invalid JSON/non-object input returns 400 with `{"error":"..."}`. Invalid
   fields return 400 with `{"errors":["..."]}`. Server failures may return 5xx;
   a failed response can occur after the write succeeds. Only partner submissions
-  with an EIN support safe retries. For other submissions, check the saved
+  with an EIN support safe retries among the public submission forms. Donorbox
+  webhooks deduplicate by donation ID. For other submissions, check the saved
   records before submitting again.
-- GET endpoints return all records for the demo dataset, with no pagination,
-  filters, or guaranteed order. Sort/filter the returned arrays in the frontend.
-- GET endpoints are eventually consistent: a record created moments ago can be
-  missing from the list briefly, usually for under a second. Use the POST
-  response to show a new record instead of re-fetching the list, and wait
-  before treating a missing record as a failed submission.
+- GET endpoints return all matching records without pagination. Partner/resource
+  arrays have no guaranteed order; sort them in the frontend. Ornament results
+  are ordered by their assigned slot.
+- Partner/resource GET endpoints use eventually consistent reads, so a recent
+  write can be missing briefly. Use the POST response to show a new record.
+  `GET /ornaments` uses strongly consistent event queries; its two table reads
+  are not a single transactional snapshot.
 - Requests are limited to about 10/second with burst capacity of 20 across callers.
   Handle HTTP 429 (too many requests). Unknown routes return 404.
 - `GET /health` exists for Route 53 health checks and returns 200 or 503 with

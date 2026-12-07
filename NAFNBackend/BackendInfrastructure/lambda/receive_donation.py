@@ -13,10 +13,10 @@ from donations import DonationStore
 from donorbox_secrets import load_json_secret
 
 
-def verify_signature(body, header, secret, now=None):
+def verify_signature(body, header, secret):
     try:
         sent_at, signature = header.split(",")
-        if abs((time.time() if now is None else now) - int(sent_at)) > 60:
+        if abs(time.time() - int(sent_at)) > 60:
             return False
         expected = hmac.new(
             secret.encode(), sent_at.encode() + b"." + body, hashlib.sha256

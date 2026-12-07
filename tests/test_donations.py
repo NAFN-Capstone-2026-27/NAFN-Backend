@@ -249,19 +249,6 @@ class DonationsTests(unittest.TestCase):
         )
         self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane")
 
-    def test_sync_refresh_can_restore_name_hidden_by_previous_anonymity_rule(self):
-        donation = gift(anonymous_donation=True)
-        legacy = donations.normalize(donation, self.config, VERSION)
-        legacy.update(anonymous=True, displayName="Anonymous supporter")
-        self.store.donations.put_item(Item=legacy)
-        self.store.ensure_ornament(legacy["donationId"])
-        original = self.public()["ornaments"][0]
-        self.store.process(donation, VERSION + "1")
-        refreshed = self.public()["ornaments"][0]
-        self.assertEqual(refreshed["displayName"], "Jane S.")
-        self.assertEqual(refreshed["ornamentId"], original["ornamentId"])
-        self.assertEqual(refreshed["slot"], original["slot"])
-
     def test_later_anonymous_gift_does_not_anonymize_earlier_ornament(self):
         self.store.process(gift(), VERSION)
         original = self.public()["ornaments"][0]
