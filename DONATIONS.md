@@ -39,7 +39,7 @@ base table directly with strong consistency instead of using a scan or GSI:
 | Table | Sort key | Items |
 | --- | --- | --- |
 | `NAFN-Donations` | `donationId` | One normalized payment per event and Donorbox donation ID |
-| `NAFN-Ornaments` | `ornamentKey` | `DONOR#<id>` identities/positions and internal `SLOT#<number>` reservations |
+| `NAFN-Ornaments` | `ornamentKey` | `DONATION#<donationId>` identities/positions and internal `SLOT#<number>` reservations |
 
 Tables use on-demand billing, recovery, retention on stack deletion, and deletion
 protection. Deploy the data stack before the API stack, as the existing app does.
@@ -52,9 +52,9 @@ the time each API page request started as a snapshot version. Equal-version
 retries leave the payment unchanged but complete any missing ornament assignment.
 
 An ornament has an opaque random public ID and a permanent slot. Slot reservations
-are never deleted or reassigned. Conditional claims allow concurrent donors and
+are never deleted or reassigned during normal processing. Conditional claims allow concurrent donations and
 retries to finish without cross-table transactions. When capacity is exhausted,
-supporters retain an ornament identity with no position and still count toward
+donations retain an ornament identity with no position and still count toward
 progress. The MVP frontend has no separate supporter list, so add matching
 frontend coordinates before raising capacity.
 Increasing capacity and rerunning the import assigns additional available slots.
@@ -62,21 +62,21 @@ Increasing capacity and rerunning the import assigns additional available slots.
 Names, visibility, donor count, and totals are derived from stored payments when
 read, rather than maintained as counters or duplicated mutable ornament fields.
 This avoids stale counters/names after refunds or interrupted webhook processing.
-The latest qualifying gift determines the ornament's display name and anonymity.
-A newer gift without tree consent hides the name; a later gift with tree
-permission can show it again. Two named gifts use the newer gift's display name.
-Donation date determines
-which gift is newer (numeric donation ID breaks a timestamp tie), regardless of
-webhook arrival or sync order. Fully refunded or otherwise ineligible gifts do
-not determine recognition. Tree recognition uses only the custom tree-consent
-question. Donorbox's built-in anonymous-donation checkbox is independent and never
-overrides tree consent or the chosen ornament name. Missing tree permission
-still defaults to an anonymous ornament. With tree consent and no custom name,
-the donor's first name is used. After deploying this policy change, run the sync
-with `{}` (or wait for its next scheduled run) to restore any custom names that
-the previous rule hid; existing ornament IDs and slots stay the same.
+Each qualifying donation gets its own ornament, even when the same donor gives
+more than once. Each successful recurring installment within the event window
+also gets an ornament. Retries of the same donation ID reuse its existing public
+ornament ID and slot; updates to that payment change only its own ornament.
+`donorCount` still counts unique donors, not ornaments, and totals count each
+qualifying payment once.
 
-Email, address, complete webhook bodies, and
+Each ornament uses its own donation's custom tree-consent and display-name
+answers. A later donation never renames or anonymizes earlier ornaments.
+Donorbox's built-in anonymous checkbox remains independent of tree recognition.
+Missing tree consent produces an anonymous ornament; with tree consent but no
+custom display name, the donor's first name is used. A full refund hides only
+that payment's ornament; a partial refund reduces progress but keeps it visible.
+
+Email, address, complete webhook bodies, Donorbox donation/donor IDs, and
 individual donor amounts are not returned publicly. Contact details and raw
 payloads are not persisted in the donation tables.
 
@@ -85,6 +85,32 @@ not a transactional snapshot. A request concurrent with processing can briefly
 show a total before its new ornament appears. The next refresh catches up.
 Strong event reads and per-request aggregation are deliberately simple for this
 small campaign; consider a cached public snapshot if traffic or data grows.
+
+## Switching from donor ornaments to donation ornaments
+
+Use a one-time reset, not a migration or compatibility path. Payment records in
+`NAFN-Donations` stay intact. The public API ignores old `DONOR#` records, but
+their `SLOT#` reservations still occupy positions until the reset.
+
+1. Temporarily disable the Donorbox webhook endpoint and primary hourly schedule.
+   Wait for any in-flight webhook/sync invocations to finish.
+2. Deploy the new backend to all configured regions. Verify the webhook endpoint
+   and hourly schedule are still disabled before resetting ornaments.
+3. In DynamoDB, query **`NAFN-Ornaments`** for the current event partition
+   **`eventId = christmas-2026`**. Delete **all items in that partition**, including
+   old donor records and slot reservations. Do not delete the table, another
+   event's items, or anything in `NAFN-Donations`. Deletion replicates to the other
+   regions; do the reset once in the primary region.
+4. Invoke the primary sync Lambda with **`{}`**. It reads Donorbox and rebuilds
+   one ornament and position per qualifying donation. Names and consent are read
+   again from each payment. Public ornament IDs and positions may change once.
+5. Re-enable the webhook endpoint and primary hourly schedule. Run the sync once
+   more to catch payments made during the reset. This is safe to repeat.
+
+The tree can briefly show no ornaments during this reset. Donorbox still accepts
+payments independently; the sync recovers qualifying payments made during the
+pause. No new endpoints, DynamoDB tables, migration scripts, or Lambda deletion
+permissions are needed.
 
 ## Development deployment
 
@@ -149,7 +175,8 @@ Open a frontend PR targeting `main` to trigger its automatic preview at
    IAM grant and caches it for up to five minutes per warm execution environment.
    Rotation takes effect on the next cache refresh without redeployment.
 6. Verify a signed donation event in development before configuring production.
-   Check that one payment produces one ornament and repeats keep its position.
+   Check that one payment produces one ornament and delivery retries keep its
+   position. A separate payment from the same donor must get another ornament.
    The shared hostname can route to any healthy region, so all regional signing
    secret replicas must be ready before enabling the endpoint. If replacing the
    old primary-only endpoint, store the new endpoint's signing secret in the

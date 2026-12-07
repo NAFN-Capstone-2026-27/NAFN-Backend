@@ -79,10 +79,13 @@ base URL; there is no `/api` prefix.
 ```
 
 Slots are zero-based indexes into the frontend's static layout. `slot: null`
-means that supporter counts toward progress but has no visible ornament until
+means that donation counts toward progress but has no visible ornament until
 capacity is added. The MVP has no separate supporter list.
-There is one ornament per donor per event, even for repeat donations. The API
-returns all ornaments for this small event without pagination or filters.
+There is one ornament per qualifying donation, including repeat gifts from the
+same donor. Each uses that payment's own tree consent and display name. Retries
+or updates to the same payment reuse its ornament ID and slot. `donorCount`
+counts distinct donors and is not the ornament count. The API returns all
+ornaments for this small event without pagination or filters.
 No donor contact details, Donorbox donor IDs, or individual amounts are public.
 The fundraising goal is configured in the frontend; progress is calculated from
 `event.totalRaised`. Responses use `Cache-Control: no-store`; the page refreshes

@@ -145,8 +145,14 @@ class SyncIntegrationTests(unittest.TestCase):
                 sync,
                 "fetch_page",
                 side_effect=[
-                    ([gift(anonymous_donation=True)], "2026-12-05#0"),
-                    ([gift(anonymous_donation=True)], "2026-12-06#0"),
+                    (
+                        [gift(anonymous_donation=True), gift(2, questions=[])],
+                        "2026-12-05#0",
+                    ),
+                    (
+                        [gift(anonymous_donation=True), gift(2, questions=[])],
+                        "2026-12-06#0",
+                    ),
                 ],
             ),
         ):
@@ -156,4 +162,7 @@ class SyncIntegrationTests(unittest.TestCase):
             second = fixture.public()
         self.assertEqual(first["ornaments"], second["ornaments"])
         self.assertEqual(second["ornaments"][0]["displayName"], "Jane S.")
-        self.assertEqual(second["event"]["totalRaised"], 25)
+        self.assertEqual(len(second["ornaments"]), 2)
+        self.assertEqual(second["ornaments"][1]["displayName"], "Anonymous supporter")
+        self.assertEqual(second["event"]["totalRaised"], 50)
+        self.assertEqual(second["event"]["donorCount"], 1)

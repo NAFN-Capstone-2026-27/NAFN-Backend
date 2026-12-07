@@ -6,7 +6,6 @@ without cross-table transactions; retries finish incomplete assignments.
 """
 
 import os
-from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -124,12 +123,12 @@ class DonationStore:
                 ConsistentRead=True,
             )["Item"]
         if net_amount(item, self.event) > 0:
-            self.ensure_ornament(item["donorId"])
+            self.ensure_ornament(item["donationId"])
         return "processed"
 
-    def ensure_ornament(self, donor_id):
-        key = {"eventId": self.event.event_id, "ornamentKey": f"DONOR#{donor_id}"}
-        ornament = {**key, "ornamentId": str(uuid4()), "donorId": donor_id}
+    def ensure_ornament(self, donation_id):
+        key = {"eventId": self.event.event_id, "ornamentKey": f"DONATION#{donation_id}"}
+        ornament = {**key, "ornamentId": str(uuid4()), "donationId": donation_id}
         try:
             self.ornaments.put_item(
                 Item=ornament, ConditionExpression=Attr("ornamentKey").not_exists()
@@ -169,7 +168,7 @@ class DonationStore:
                 self.ornaments.meta.client.exceptions.ConditionalCheckFailedException
             ):
                 continue
-        # Overflow supporters retain their ornament identity in the public
+        # Overflow donations retain their ornament identity in the public
         # response. A later delivery/import can assign a slot if capacity increases.
         if slot is not None:
             self.ornaments.update_item(
@@ -183,28 +182,23 @@ class DonationStore:
 
     def public_view(self):
         donations = self._items(self.donations)
-        ornaments = self._items(self.ornaments, prefix="DONOR#")
-        grouped = defaultdict(list)
+        ornaments = self._items(self.ornaments, prefix="DONATION#")
+        eligible = {}
         total = Decimal(0)
         for donation in donations:
             amount = net_amount(donation, self.event)
             if amount > 0:
-                grouped[donation["donorId"]].append(donation)
+                eligible[donation["donationId"]] = donation
                 total += amount
         public = []
         for ornament in ornaments:
-            gifts = grouped.get(ornament["donorId"], [])
-            if not gifts:
+            donation = eligible.get(ornament["donationId"])
+            if donation is None:
                 continue
-            # The latest qualifying gift controls recognition; updates arriving
-            # out of order must not replace a newer donation's choice.
-            latest = max(
-                gifts, key=lambda gift: (gift["donationDate"], int(gift["donationId"]))
-            )
             public.append(
                 {
                     "ornamentId": ornament["ornamentId"],
-                    "displayName": latest["displayName"],
+                    "displayName": donation["displayName"],
                     "slot": ornament.get("slot"),
                 }
             )
@@ -220,7 +214,7 @@ class DonationStore:
             "event": {
                 **self.event.public(),
                 "totalRaised": total,
-                "donorCount": len(grouped),
+                "donorCount": len({gift["donorId"] for gift in eligible.values()}),
             },
             "updatedAt": datetime.now(UTC).isoformat(),
         }

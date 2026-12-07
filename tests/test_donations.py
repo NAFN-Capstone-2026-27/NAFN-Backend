@@ -106,13 +106,16 @@ class DonationsTests(unittest.TestCase):
     def public(self):
         return json.loads(listing.handler({}, None)["body"])
 
-    def test_duplicates_and_repeat_gifts_keep_one_slot_without_double_counting(self):
+    def test_retries_reuse_ornament_but_repeat_gifts_get_separate_slots(self):
         self.store.process(gift(), VERSION)
         first = self.public()["ornaments"][0]
         self.store.process(gift(), VERSION)
         self.store.process(gift(2), VERSION)
         result = self.public()
-        self.assertEqual(result["ornaments"], [first])
+        self.assertEqual(len(result["ornaments"]), 2)
+        self.assertEqual(result["ornaments"][0], first)
+        self.assertNotEqual(result["ornaments"][1]["ornamentId"], first["ornamentId"])
+        self.assertEqual([o["slot"] for o in result["ornaments"]], [0, 1])
         self.assertEqual(result["event"]["totalRaised"], 50)
         self.assertEqual(result["event"]["donorCount"], 1)
         self.assertEqual(first["slot"], 0)
@@ -251,7 +254,7 @@ class DonationsTests(unittest.TestCase):
         legacy = donations.normalize(donation, self.config, VERSION)
         legacy.update(anonymous=True, displayName="Anonymous supporter")
         self.store.donations.put_item(Item=legacy)
-        self.store.ensure_ornament(legacy["donorId"])
+        self.store.ensure_ornament(legacy["donationId"])
         original = self.public()["ornaments"][0]
         self.store.process(donation, VERSION + "1")
         refreshed = self.public()["ornaments"][0]
@@ -259,29 +262,27 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(refreshed["ornamentId"], original["ornamentId"])
         self.assertEqual(refreshed["slot"], original["slot"])
 
-    def test_newer_anonymous_gift_hides_name_without_moving_ornament(self):
+    def test_later_anonymous_gift_does_not_anonymize_earlier_ornament(self):
         self.store.process(gift(), VERSION)
         original = self.public()["ornaments"][0]
         self.store.process(
-            gift(2, questions=[], donation_date="2026-12-04T20:00:00Z"),
-            VERSION,
+            gift(2, questions=[], donation_date="2026-12-04T20:00:00Z"), VERSION
         )
-        ornament = self.public()["ornaments"][0]
-        self.assertEqual(ornament["displayName"], "Anonymous supporter")
-        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
-        self.assertEqual(ornament["slot"], original["slot"])
-        self.assertEqual(self.public()["event"]["totalRaised"], 50)
+        result = self.public()
+        self.assertEqual(result["ornaments"][0], original)
+        self.assertEqual(result["ornaments"][1]["displayName"], "Anonymous supporter")
+        self.assertEqual(result["event"]["totalRaised"], 50)
+        self.assertEqual(result["event"]["donorCount"], 1)
 
-    def test_later_named_gift_can_replace_earlier_anonymous_choice(self):
+    def test_later_named_gift_does_not_reveal_earlier_anonymous_ornament(self):
         self.store.process(gift(questions=[]), VERSION)
         original = self.public()["ornaments"][0]
         self.store.process(gift(2, donation_date="2026-12-04T20:00:00Z"), VERSION)
-        ornament = self.public()["ornaments"][0]
-        self.assertEqual(ornament["displayName"], "Jane S.")
-        self.assertEqual(ornament["ornamentId"], original["ornamentId"])
-        self.assertEqual(ornament["slot"], original["slot"])
+        ornaments = self.public()["ornaments"]
+        self.assertEqual(ornaments[0], original)
+        self.assertEqual(ornaments[1]["displayName"], "Jane S.")
 
-    def test_two_names_use_latest_donation_even_if_older_gift_arrives_last(self):
+    def test_two_names_create_independent_ornaments_even_with_reverse_delivery(self):
         self.store.process(
             gift(
                 2,
@@ -297,20 +298,26 @@ class DonationsTests(unittest.TestCase):
             VERSION,
         )
         self.store.process(gift(), VERSION)
-        self.assertEqual(self.public()["ornaments"][0]["displayName"], "New name")
-        self.assertEqual(self.public()["event"]["donorCount"], 1)
+        result = self.public()
+        self.assertEqual(
+            [o["displayName"] for o in result["ornaments"]], ["New name", "Jane S."]
+        )
+        self.assertEqual(result["event"]["donorCount"], 1)
 
-    def test_same_timestamp_uses_numeric_donation_id_for_latest_choice(self):
+    def test_same_timestamp_donations_get_independent_ornaments(self):
         self.store.process(gift(9, questions=[]), VERSION)
         self.store.process(gift(10), VERSION)
-        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+        self.assertEqual(
+            [o["displayName"] for o in self.public()["ornaments"]],
+            ["Anonymous supporter", "Jane S."],
+        )
 
-    def test_latest_missing_permission_stays_anonymous_despite_custom_name(self):
+    def test_custom_name_without_consent_does_not_change_earlier_ornament(self):
         self.store.process(gift(), VERSION)
+        original = self.public()["ornaments"][0]
         self.store.process(
             gift(
                 2,
-                donation_date="2026-12-04T20:00:00Z",
                 questions=[
                     {
                         "question": config_module.DISPLAY_NAME_QUESTION,
@@ -320,23 +327,48 @@ class DonationsTests(unittest.TestCase):
             ),
             VERSION,
         )
-        self.assertEqual(
-            self.public()["ornaments"][0]["displayName"], "Anonymous supporter"
-        )
+        ornaments = self.public()["ornaments"]
+        self.assertEqual(ornaments[0], original)
+        self.assertEqual(ornaments[1]["displayName"], "Anonymous supporter")
 
-    def test_refunded_latest_gift_does_not_control_recognition(self):
+    def test_refunding_one_gift_does_not_hide_other_gift_from_same_donor(self):
         self.store.process(gift(), VERSION)
+        self.store.process(gift(2, questions=[]), VERSION)
+        original = self.public()["ornaments"][0]
+        self.store.process(
+            gift(2, questions=[], amount_refunded="10.00"), VERSION + "1"
+        )
+        self.assertEqual(len(self.public()["ornaments"]), 2)
+        self.assertEqual(self.public()["ornaments"][0], original)
+        self.assertEqual(self.public()["event"]["totalRaised"], 40)
+        self.store.process(
+            gift(2, questions=[], amount_refunded="25.00"), VERSION + "2"
+        )
+        self.assertEqual(self.public()["ornaments"], [original])
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+        self.store.process(gift(3), VERSION)
+        self.assertEqual(self.public()["ornaments"][1]["slot"], 2)
+
+    def test_updating_one_donations_name_keeps_both_ornament_ids_and_slots(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(gift(2), VERSION)
+        original = self.public()["ornaments"]
         self.store.process(
             gift(
                 2,
-                donation_date="2026-12-04T20:00:00Z",
-                questions=[],
-                amount_refunded="25.00",
+                questions=[
+                    {"question": config_module.CONSENT_QUESTION, "answer": "Yes"},
+                    {
+                        "question": config_module.DISPLAY_NAME_QUESTION,
+                        "answer": "Changed name",
+                    },
+                ],
             ),
-            VERSION,
+            VERSION + "1",
         )
-        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
-        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+        updated = self.public()["ornaments"]
+        self.assertEqual(updated[0], original[0])
+        self.assertEqual(updated[1], {**original[1], "displayName": "Changed name"})
 
     def test_retry_repairs_donation_saved_before_ornament_creation(self):
         with patch.object(
@@ -374,7 +406,7 @@ class DonationsTests(unittest.TestCase):
         occupied = [o["slot"] for o in ornaments if o["slot"] is not None]
         self.assertEqual(sorted(occupied), [0, 1, 2, 3])
 
-    def test_same_donor_concurrent_gifts_reserve_only_one_position(self):
+    def test_same_donor_concurrent_gifts_reserve_separate_positions(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(
                 pool.map(
@@ -382,11 +414,37 @@ class DonationsTests(unittest.TestCase):
                     range(1, 5),
                 )
             )
+        self.assertEqual(len(self.public()["ornaments"]), 4)
+        self.assertEqual(
+            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 4
+        )
+        self.assertEqual(self.public()["event"]["totalRaised"], 100)
+        self.assertEqual(self.public()["event"]["donorCount"], 1)
+
+    def test_concurrent_retries_of_same_donation_reserve_one_position(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.store.process(gift(), VERSION), range(4)))
         self.assertEqual(len(self.public()["ornaments"]), 1)
         self.assertEqual(
             len(self.store._items(self.store.ornaments, prefix="SLOT#")), 1
         )
-        self.assertEqual(self.public()["event"]["totalRaised"], 100)
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+
+    def test_replay_rebuilds_cleared_ornaments_without_changing_payments(self):
+        self.store.process(gift(), VERSION)
+        self.store.process(gift(2), VERSION)
+        payments = self.store._items(self.store.donations)
+        for item in self.store._items(self.store.ornaments):
+            self.store.ornaments.delete_item(
+                Key={"eventId": item["eventId"], "ornamentKey": item["ornamentKey"]}
+            )
+        self.assertEqual(self.public()["ornaments"], [])
+        self.store.process(gift(), VERSION)
+        self.store.process(gift(2), VERSION)
+        self.assertEqual(self.store._items(self.store.donations), payments)
+        self.assertEqual(len(self.public()["ornaments"]), 2)
+        self.assertEqual([o["slot"] for o in self.public()["ornaments"]], [0, 1])
+        self.assertEqual(self.public()["event"]["totalRaised"], 50)
 
     def test_date_correction_removes_previously_eligible_gift(self):
         self.store.process(gift(), VERSION)
