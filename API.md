@@ -102,9 +102,8 @@ signatures, 400 for signed malformed events, and 503 when unconfigured. Writes
 are idempotent by event/donation ID; duplicates also repair partial processing.
 Only the configured campaign and eligible payments affect public totals.
 
-See [DONATIONS.md](DONATIONS.md) for configuration, privacy rules, storage,
-date boundaries, refunds, runtime secrets, initial import, hourly sync, and manual
-recovery. The sync is an AWS-invoked Lambda, not an HTTP endpoint.
+The donation sync runs as a manually invokable and hourly scheduled Lambda, not
+an HTTP endpoint.
 
 ## Partners
 
