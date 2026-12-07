@@ -63,11 +63,20 @@ Names, visibility, donor count, and totals are derived from stored payments when
 read, rather than maintained as counters or duplicated mutable ornament fields.
 This avoids stale counters/names after refunds or interrupted webhook processing.
 The latest qualifying gift determines the ornament's display name and anonymity.
-A newer anonymous gift hides the name; a later gift with permission can show it
-again. Two named gifts use the newer gift's display name. Donation date determines
+A newer gift without tree consent hides the name; a later gift with tree
+permission can show it again. Two named gifts use the newer gift's display name.
+Donation date determines
 which gift is newer (numeric donation ID breaks a timestamp tie), regardless of
 webhook arrival or sync order. Fully refunded or otherwise ineligible gifts do
-not determine recognition. Missing permission defaults to anonymous. Email, address, complete webhook bodies, and
+not determine recognition. Tree recognition uses only the custom tree-consent
+question. Donorbox's built-in anonymous-donation checkbox is independent and never
+overrides tree consent or the chosen ornament name. Missing tree permission
+still defaults to an anonymous ornament. With tree consent and no custom name,
+the donor's first name is used. After deploying this policy change, run the sync
+with `{}` (or wait for its next scheduled run) to restore any custom names that
+the previous rule hid; existing ornament IDs and slots stay the same.
+
+Email, address, complete webhook bodies, and
 individual donor amounts are not returned publicly. Contact details and raw
 payloads are not persisted in the donation tables.
 
@@ -124,8 +133,10 @@ Open a frontend PR targeting `main` to trigger its automatic preview at
    configuration exactly:
    - `May we display your name on our Christmas tree?` - Yes/No selection.
    - `Name to display on your ornament` - optional text.
-2. Keep Donorbox's anonymous donation option available. It overrides recognition
-   permission. Explain that supporters receive an ornament without public amounts.
+2. Keep Donorbox's anonymous donation option available. It controls anonymity in
+   Donorbox independently of the tree-consent question. A donor can select it
+   and still opt into tree recognition under a chosen display name. No form
+   changes are required; supporters' individual amounts are never shown on the tree.
 3. Register a custom webhook for the target environment's `POST /donations`, for
    example `https://api.dev.nafn.us/donations`. Select **v2**, `donation.created`,
    and `donation.updated`. Use separate endpoints/signing secrets per environment.

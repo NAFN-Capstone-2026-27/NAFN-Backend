@@ -42,8 +42,8 @@ def normalize(donation, event, version):
     if not donor_id.isdigit() or not donation_id.isdigit():
         raise ValueError("Invalid Donorbox identifier.")
     questions = {q["question"]: q.get("answer") for q in donation.get("questions", [])}
-    permission = questions.get(event.consent_question) in (True, "Yes", "yes")
-    anonymous = donation.get("anonymous_donation") is not False or not permission
+    tree_consent = questions.get(event.consent_question) in (True, "Yes", "yes")
+    anonymous = not tree_consent
     display = questions.get(event.display_name_question)
     if not isinstance(display, str) or not display.strip():
         display = donation["donor"].get("first_name", "Supporter")

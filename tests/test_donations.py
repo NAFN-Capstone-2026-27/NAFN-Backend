@@ -152,7 +152,7 @@ class DonationsTests(unittest.TestCase):
     def test_older_event_cannot_restore_name_or_amount(self):
         self.store.process(gift(), VERSION)
         newer = VERSION.replace("00000000000000000001", "00000000000000000002")
-        self.store.process(gift(anonymous_donation=True, amount="10.00"), newer)
+        self.store.process(gift(questions=[], amount="10.00"), newer)
         self.store.process(gift(), VERSION)
         result = self.public()
         self.assertEqual(result["event"]["totalRaised"], 10)
@@ -162,8 +162,19 @@ class DonationsTests(unittest.TestCase):
         for number, changes in enumerate(
             (
                 {"questions": []},
-                {"anonymous_donation": True},
-                {"anonymous_donation": None},
+                {
+                    "questions": [
+                        {"question": config_module.CONSENT_QUESTION, "answer": "No"}
+                    ]
+                },
+                {
+                    "questions": [
+                        {
+                            "question": config_module.DISPLAY_NAME_QUESTION,
+                            "answer": "Private name",
+                        }
+                    ]
+                },
             ),
             start=1,
         ):
@@ -179,11 +190,80 @@ class DonationsTests(unittest.TestCase):
             "private@example.com", str(self.store._items(self.store.donations))
         )
 
+    def test_tree_consent_is_independent_of_donorbox_anonymity(self):
+        for donorbox_anonymous in (False, True, None):
+            for answer in ("Yes", "No", None):
+                with self.subTest(
+                    donorbox_anonymous=donorbox_anonymous, tree_answer=answer
+                ):
+                    questions = [
+                        {
+                            "question": config_module.DISPLAY_NAME_QUESTION,
+                            "answer": "Tree alias",
+                        }
+                    ]
+                    if answer is not None:
+                        questions.append(
+                            {
+                                "question": config_module.CONSENT_QUESTION,
+                                "answer": answer,
+                            }
+                        )
+                    item = donations.normalize(
+                        gift(
+                            anonymous_donation=donorbox_anonymous, questions=questions
+                        ),
+                        self.config,
+                        VERSION,
+                    )
+                    self.assertEqual(item["anonymous"], answer != "Yes")
+                    self.assertEqual(
+                        item["displayName"],
+                        "Tree alias" if answer == "Yes" else "Anonymous supporter",
+                    )
+
+    def test_signed_donorbox_anonymous_gift_with_tree_consent_shows_custom_name(self):
+        request = self.signed_request(
+            {
+                "event_id": 1,
+                "event_name": "donation.created",
+                "created_at": "2026-12-04T10:00:00Z",
+                "donation": gift(anonymous_donation=True),
+            }
+        )
+        self.assertEqual(receiver.handler(request, None)["statusCode"], 200)
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
+
+    def test_tree_consent_without_custom_name_uses_first_name_independently(self):
+        self.store.process(
+            gift(
+                anonymous_donation=True,
+                questions=[
+                    {"question": config_module.CONSENT_QUESTION, "answer": "Yes"},
+                ],
+            ),
+            VERSION,
+        )
+        self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane")
+
+    def test_sync_refresh_can_restore_name_hidden_by_previous_anonymity_rule(self):
+        donation = gift(anonymous_donation=True)
+        legacy = donations.normalize(donation, self.config, VERSION)
+        legacy.update(anonymous=True, displayName="Anonymous supporter")
+        self.store.donations.put_item(Item=legacy)
+        self.store.ensure_ornament(legacy["donorId"])
+        original = self.public()["ornaments"][0]
+        self.store.process(donation, VERSION + "1")
+        refreshed = self.public()["ornaments"][0]
+        self.assertEqual(refreshed["displayName"], "Jane S.")
+        self.assertEqual(refreshed["ornamentId"], original["ornamentId"])
+        self.assertEqual(refreshed["slot"], original["slot"])
+
     def test_newer_anonymous_gift_hides_name_without_moving_ornament(self):
         self.store.process(gift(), VERSION)
         original = self.public()["ornaments"][0]
         self.store.process(
-            gift(2, anonymous_donation=True, donation_date="2026-12-04T20:00:00Z"),
+            gift(2, questions=[], donation_date="2026-12-04T20:00:00Z"),
             VERSION,
         )
         ornament = self.public()["ornaments"][0]
@@ -193,7 +273,7 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(self.public()["event"]["totalRaised"], 50)
 
     def test_later_named_gift_can_replace_earlier_anonymous_choice(self):
-        self.store.process(gift(anonymous_donation=True), VERSION)
+        self.store.process(gift(questions=[]), VERSION)
         original = self.public()["ornaments"][0]
         self.store.process(gift(2, donation_date="2026-12-04T20:00:00Z"), VERSION)
         ornament = self.public()["ornaments"][0]
@@ -221,7 +301,7 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(self.public()["event"]["donorCount"], 1)
 
     def test_same_timestamp_uses_numeric_donation_id_for_latest_choice(self):
-        self.store.process(gift(9, anonymous_donation=True), VERSION)
+        self.store.process(gift(9, questions=[]), VERSION)
         self.store.process(gift(10), VERSION)
         self.assertEqual(self.public()["ornaments"][0]["displayName"], "Jane S.")
 
@@ -250,7 +330,7 @@ class DonationsTests(unittest.TestCase):
             gift(
                 2,
                 donation_date="2026-12-04T20:00:00Z",
-                anonymous_donation=True,
+                questions=[],
                 amount_refunded="25.00",
             ),
             VERSION,

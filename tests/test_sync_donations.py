@@ -144,7 +144,10 @@ class SyncIntegrationTests(unittest.TestCase):
             patch.object(
                 sync,
                 "fetch_page",
-                side_effect=[([gift()], "2026-12-05#0"), ([gift()], "2026-12-06#0")],
+                side_effect=[
+                    ([gift(anonymous_donation=True)], "2026-12-05#0"),
+                    ([gift(anonymous_donation=True)], "2026-12-06#0"),
+                ],
             ),
         ):
             sync.handler({}, context)
@@ -152,4 +155,5 @@ class SyncIntegrationTests(unittest.TestCase):
             sync.handler({}, context)
             second = fixture.public()
         self.assertEqual(first["ornaments"], second["ornaments"])
+        self.assertEqual(second["ornaments"][0]["displayName"], "Jane S.")
         self.assertEqual(second["event"]["totalRaised"], 25)
