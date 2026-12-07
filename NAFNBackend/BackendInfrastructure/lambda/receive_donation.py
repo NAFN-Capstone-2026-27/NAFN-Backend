@@ -9,7 +9,7 @@ import time
 
 from common import json_response
 from donation_config import configured_event, timestamp
-from donations import DonationStore
+from donations import DonationStore, make_version
 from donorbox_secrets import load_json_secret
 
 
@@ -44,14 +44,16 @@ def handler(event, context):
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     if not verify_signature(body, headers.get("donorbox-signature"), secret):
         return json_response(401, {"error": "Invalid Donorbox signature."})
+    store = DonationStore(config)
     try:
         payload = json.loads(body)
         if payload.get("event_name") not in ("donation.created", "donation.updated"):
             return json_response(200, {"status": "ignored"})
-        event_id = int(payload["event_id"])
-        version = f"{timestamp(payload['created_at']).isoformat(timespec='microseconds')}#{event_id:020d}"
+        version = make_version(
+            timestamp(payload["created_at"]), int(payload["event_id"])
+        )
         # Processing validates before writing; AWS failures propagate for retry.
-        status = DonationStore(config).process(payload["donation"], version)
+        status = store.process(payload["donation"], version)
     except (ValueError, TypeError, KeyError, AttributeError):
         return json_response(400, {"error": "Invalid Donorbox v2 donation event."})
     return json_response(200, {"status": status})

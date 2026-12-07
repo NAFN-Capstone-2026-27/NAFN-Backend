@@ -98,7 +98,14 @@ class SyncTests(unittest.TestCase):
         ) as fetch:
             result = sync.handler({}, self.context)
         self.assertEqual(
-            result, {"status": "complete", "pages": 2, "processed": 101, "ignored": 0}
+            result,
+            {
+                "status": "complete",
+                "pages": 2,
+                "processed": 101,
+                "ignored": 0,
+                "failed": 0,
+            },
         )
         self.assertEqual(self.store.process.call_count, 101)
         self.assertIn("campaign_id=911521", fetch.call_args_list[0].args[0].full_url)
@@ -125,6 +132,28 @@ class SyncTests(unittest.TestCase):
             self.assertRaises(RuntimeError),
         ):
             sync.handler({}, self.context)
+
+    def test_malformed_record_is_skipped_without_blocking_the_rest(self):
+        self.store.process.side_effect = [ValueError("bad"), "processed", "ignored"]
+        with (
+            patch.object(
+                sync, "fetch_page", return_value=([gift(1), gift(2), gift(3)], "v")
+            ),
+            self.assertLogs(sync.logger, "ERROR") as logs,
+        ):
+            result = sync.handler({}, self.context)
+        self.assertEqual(
+            result,
+            {
+                "status": "complete",
+                "pages": 1,
+                "processed": 1,
+                "ignored": 1,
+                "failed": 1,
+            },
+        )
+        self.assertIn("donation 1", logs.output[0])
+        self.assertNotIn("private@example.com", "".join(logs.output))
 
 
 class SyncIntegrationTests(unittest.TestCase):

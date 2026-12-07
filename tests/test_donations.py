@@ -530,6 +530,12 @@ class DonationsTests(unittest.TestCase):
                 donations.money(value)
         self.assertEqual(donations.money("0.10"), Decimal("0.10"))
 
+    def test_null_questions_produce_an_anonymous_ornament(self):
+        self.store.process(gift(questions=None), VERSION)
+        self.assertEqual(
+            self.public()["ornaments"][0]["displayName"], "Anonymous supporter"
+        )
+
     def test_changing_window_rechecks_stored_dates_without_stale_eligibility(self):
         self.store.process(gift(), VERSION)
         changed = config_module.DonationEvent.from_dict(

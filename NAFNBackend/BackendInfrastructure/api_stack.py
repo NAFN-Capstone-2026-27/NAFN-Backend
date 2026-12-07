@@ -237,40 +237,36 @@ class NafnApiStack(Stack):
         )
         self.donations_table.grant(self.list_ornaments_function, "dynamodb:Query")
         self.ornaments_table.grant(self.list_ornaments_function, "dynamodb:Query")
-        webhook_environment = dict(donation_environment)
-        if donorbox_signature_secret_name:
-            webhook_environment["DONORBOX_SIGNATURE_SECRET_ID"] = (
-                donorbox_signature_secret_name
-            )
         self.receive_donation_function = self._route(
             "NafnReceiveDonation",
             "receive_donation.handler",
             apigw.HttpMethod.POST,
             "/donations",
-            webhook_environment,
+            donation_environment,
         )
         self._grant_donation_writer(self.receive_donation_function)
-        if donorbox_signature_secret_name:
-            secretsmanager.Secret.from_secret_name_v2(
-                self, "DonorboxWebhookSecret", donorbox_signature_secret_name
-            ).grant_read(self.receive_donation_function)
+        self._use_secret(
+            self.receive_donation_function,
+            "DonorboxWebhookSecret",
+            "DONORBOX_SIGNATURE_SECRET_ID",
+            donorbox_signature_secret_name,
+        )
 
-        sync_environment = dict(donation_environment)
-        if donorbox_api_secret_name:
-            sync_environment["DONORBOX_API_SECRET_ID"] = donorbox_api_secret_name
         self.sync_donations_function = self._function(
             "NafnSyncDonations",
             "sync_donations.handler",
-            sync_environment,
+            donation_environment,
             timeout=Duration.minutes(2),
             retry_attempts=2,
             max_event_age=Duration.hours(1),
         )
         self._grant_donation_writer(self.sync_donations_function)
-        if donorbox_api_secret_name:
-            secretsmanager.Secret.from_secret_name_v2(
-                self, "DonorboxApiSecret", donorbox_api_secret_name
-            ).grant_read(self.sync_donations_function)
+        self._use_secret(
+            self.sync_donations_function,
+            "DonorboxApiSecret",
+            "DONORBOX_API_SECRET_ID",
+            donorbox_api_secret_name,
+        )
         self.donation_sync_schedule = scheduler.Schedule(
             self,
             "NafnDonationSyncSchedule",
@@ -322,6 +318,15 @@ class NafnApiStack(Stack):
             stage=self.api_stage,
         )
         return domain
+
+    def _use_secret(self, function, construct_id, variable, secret_name):
+        """Give a function a secret's name and permission to read its value."""
+        if not secret_name:
+            return
+        function.add_environment(variable, secret_name)
+        secretsmanager.Secret.from_secret_name_v2(
+            self, construct_id, secret_name
+        ).grant_read(function)
 
     def _grant_donation_writer(self, function):
         self.donations_table.grant(function, "dynamodb:GetItem", "dynamodb:PutItem")

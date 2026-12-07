@@ -2,22 +2,22 @@
 
 import base64
 import json
+import logging
 import os
 from datetime import UTC, datetime
+from itertools import count
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from donation_config import configured_event
-from donations import DonationStore
+from donations import DonationStore, make_version
 from donorbox_secrets import load_json_secret
 
 PAGE_SIZE = 100
+logger = logging.getLogger(__name__)
 
 
-def fetch_page(campaign_id, page, credentials):
-    authorization = base64.b64encode(
-        f"{credentials['email']}:{credentials['apiKey']}".encode()
-    ).decode()
+def fetch_page(campaign_id, page, authorization):
     query = urlencode(
         {
             "campaign_id": campaign_id,
@@ -31,17 +31,18 @@ def fetch_page(campaign_id, page, credentials):
     request = Request(
         f"https://donorbox.org/api/v1/donations?{query}",
         headers={
-            "Authorization": f"Basic {authorization}",
+            "Authorization": authorization,
             "Accept": "application/json",
             "User-Agent": "NAFN-DonationSync/1.0",
         },
     )
-    observed = datetime.now(UTC).isoformat(timespec="microseconds")
+    # The request start time versions this page as a snapshot.
+    version = make_version(datetime.now(UTC))
     with urlopen(request, timeout=20) as response:
         records = json.load(response)
     if not isinstance(records, list):
         raise ValueError("Unexpected Donorbox donation response.")
-    return records, f"{observed}#{0:020d}"
+    return records, version
 
 
 def handler(event, context):
@@ -50,23 +51,21 @@ def handler(event, context):
     if config is None or not secret_id:
         raise ValueError("Donation sync is not configured.")
     credentials = load_json_secret(secret_id, ("email", "apiKey"))
+    token = base64.b64encode(
+        f"{credentials['email']}:{credentials['apiKey']}".encode()
+    ).decode()
     store = DonationStore(config)
-    processed = 0
-    ignored = 0
-    page = 1
-    while True:
-        records, version = fetch_page(config.campaign_id, page, credentials)
+    counts = {"processed": 0, "ignored": 0, "failed": 0}
+    for page in count(1):
+        records, version = fetch_page(config.campaign_id, page, f"Basic {token}")
         for record in records:
-            status = store.process(record, version)
-            if status == "processed":
-                processed += 1
-            else:
-                ignored += 1
+            try:
+                counts[store.process(record, version)] += 1
+            except (ValueError, TypeError, KeyError, AttributeError):
+                # A malformed record must not block reconciliation of every
+                # other donation. AWS errors still propagate for a retry.
+                counts["failed"] += 1
+                record_id = record.get("id") if isinstance(record, dict) else None
+                logger.exception("Skipped invalid Donorbox donation %s", record_id)
         if len(records) < PAGE_SIZE:
-            return {
-                "status": "complete",
-                "pages": page,
-                "processed": processed,
-                "ignored": ignored,
-            }
-        page += 1
+            return {"status": "complete", "pages": page, **counts}
