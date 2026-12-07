@@ -49,8 +49,6 @@ def handler(event, context):
         if payload.get("event_name") not in ("donation.created", "donation.updated"):
             return json_response(200, {"status": "ignored"})
         event_id = int(payload["event_id"])
-        if event_id < 0 or event_id >= 10**20:
-            raise ValueError("Invalid event ID.")
         version = f"{timestamp(payload['created_at']).isoformat(timespec='microseconds')}#{event_id:020d}"
         # Processing validates before writing; AWS failures propagate for retry.
         status = DonationStore(config).process(payload["donation"], version)

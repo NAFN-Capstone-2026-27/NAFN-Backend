@@ -45,9 +45,7 @@ def normalize(donation, event, version):
     anonymous = not tree_consent
     display = questions.get(event.display_name_question)
     if not isinstance(display, str) or not display.strip():
-        display = donation["donor"].get("first_name", "Supporter")
-    if not isinstance(display, str):
-        display = "Supporter"
+        display = donation["donor"].get("first_name") or "Supporter"
     amount = money(donation["amount"])
     refunded = money(donation.get("amount_refunded", "0"))
     if refunded > amount:
