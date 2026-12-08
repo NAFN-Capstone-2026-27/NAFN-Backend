@@ -34,57 +34,26 @@ AWS CDK (Python) infrastructure for NAFN.
 
 The API's routes, request and response formats, and restrictions are documented in [API.md](API.md).
 
-Coordinate the EIN reservation rollout with API clients so they send
-`Idempotency-Key` for EIN submissions. Pause and drain partner creation while
-switching writers to the reservation flow. Before resuming writes, backfill and
-verify a reservation for every EIN already in the partners table. Key each
-backfilled reservation by the normalized `ein`, include the existing
-`partnerId`, and omit `requestId`. The API uses the reservations table to
-enforce EIN uniqueness.
+## Rollouts
+
+Changes that need manual steps around their deployment, such as copying data or
+bootstrapping a region, have a runbook in [docs/rollouts](docs/rollouts/README.md).
+Its index records which environments have completed each one. Check it before
+deploying to an environment, especially before promoting to prod.
 
 ## Multi-region deployments
 
 Setting `secondary_regions` to two regions, such as `["us-east-2", "us-west-2"]`,
-turns on the multi-region setup described above. Before deploying it:
-
-- Bootstrap CDK in each secondary region with
-  `cdk bootstrap aws://<account>/<region>`.
-- The GitHub deploy role can only use the new regions once `NAFN-GitHubOidc`
-  is updated. If the first deployment's new-region stacks fail as not
-  authorized, rerun it, or deploy `NAFN-GitHubOidc` first.
-- Empty the tables. DynamoDB only converts an empty table to MRSC, and the
-  conversion fails if anything is written during it. Copy the data out first and
-  back in afterwards. Stop writes, for example by deleting the API stack,
-  until the conversion finishes.
-- Replicas cannot be added to or removed from an MRSC table later. Changing
-  `secondary_regions` means emptying the tables again.
+turns on the multi-region setup described above. Turning it on needs a CDK
+bootstrap in each new region and empty tables; follow
+[rollout 001](docs/rollouts/001-multi-region.md). Replicas cannot be added to or
+removed from an MRSC table later, so changing `secondary_regions` means emptying
+the tables again.
 
 MRSC tables do not support transactions or TTL. Each region reads and writes its
 own replica. A region cut off from the other two fails strongly consistent
 reads and writes, which fails its health check, but can keep serving stale
 eventually consistent list reads to clients that still reach it.
-
-## Moving from the NAFN-Backend stack
-
-Earlier versions kept the tables and API together in `NAFN-Backend`. That stack
-owns `api.<domain_name>`, so it must be deleted before the API stack can take
-the name, and its data must be copied into the data stack's tables. In each
-environment, run these steps from this revision with credentials for its
-account. The API is unavailable from step 3 until step 5 finishes, which also
-stops writes during the copy.
-
-1. `python migrate_tables.py --env <env> --dry-run` finds the old tables, checks
-   them against the `NAFN-Backend` outputs, and reports how many items each holds.
-2. `cdk deploy NAFN-Data -c env=<env>` creates the new, empty tables.
-3. `aws cloudformation delete-stack --stack-name NAFN-Backend`, then
-   `aws cloudformation wait stack-delete-complete --stack-name NAFN-Backend`.
-   The old tables are kept.
-4. `python migrate_tables.py --env <env>` copies every item and verifies both
-   sides match. It is safe to rerun.
-5. Deploy the API: `cdk deploy --all -c env=<env>`, or the environment's workflow.
-   Merging to `main` deploys staging, so complete steps 1-4 in staging first.
-
-After checking the API, the old tables can be deleted by hand.
 
 ## Prerequisites
 
@@ -191,8 +160,18 @@ environments. Each workflow deploys all stacks in the selected revision.
 The workflows read the AWS account and primary region from `cdk.json` and verify the
 authenticated account before deploying.
 
-Before the first workflow run in each environment, use separate AWS credentials
-to set up `NAFN-GitHubOidc` and configure `AWS_ROLE_ARN` from the stack output. If a later deployment breaks the role's trust or replaces the role, use separate credentials to restore
+Before the first workflow run in each environment, use separate administrator
+credentials for its account, for example `--profile NAFN-Production`:
+
+1. Bootstrap CDK in the primary region: `cdk bootstrap aws://<account>/<primary_region>`.
+   Secondary regions are bootstrapped when they are added; see
+   [rollout 001](docs/rollouts/001-multi-region.md).
+2. Deploy the OIDC stack: `cdk deploy NAFN-GitHubOidc -c env=<env>`.
+3. Set the backend repository's `AWS_ROLE_ARN` for that GitHub environment to
+   the stack's `CdkDeployRoleArn` output, and the frontend repository's role
+   ARN to `FrontendDeployRoleArn` (`FrontendPreviewDeployRoleArn` in dev).
+
+If a later deployment breaks the role's trust or replaces the role, use separate credentials to restore
 access and update `AWS_ROLE_ARN` if the ARN changed.
 
 - **Dev** — **Deploy backend PR to dev** accepts an open same-repo PR number or
