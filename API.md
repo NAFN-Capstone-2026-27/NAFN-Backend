@@ -82,6 +82,15 @@ The fundraising goal is configured in the frontend; progress is calculated from
 every 30 seconds.
 If the event is disabled, the response is `{"ornaments":[],"event":null}`.
 
+To hide an unsuitable display name, open the `NAFN-Donations` table in the
+DynamoDB console (primary region), query partition `eventId = <event id>`, and
+find the row by `displayName`. Add a Boolean attribute `nameHidden` set to
+`true` and save. The ornament keeps its position, shows "Anonymous supporter"
+on the next page refresh, and still counts toward the total. Webhooks and the
+hourly sync never change `nameHidden`, so the name stays hidden; remove the
+attribute or set it to `false` to show the name again. Editing `displayName`
+directly does not work, because the next sync rewrites it.
+
 `POST /donations` is exclusively for Donorbox v2 notifications, not browser
 submissions. Supply the provider's original body and `Donorbox-Signature` header.
 Supported events are `donation.created` and `donation.updated`. Responses are

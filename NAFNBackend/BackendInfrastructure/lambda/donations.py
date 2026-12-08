@@ -17,6 +17,7 @@ from boto3.dynamodb.conditions import Attr, Key
 from donation_config import timestamp
 
 CENTS = Decimal(".01")
+ANONYMOUS = "Anonymous supporter"
 KEY_FIELDS = ("eventId", "donationId")
 
 
@@ -62,7 +63,7 @@ def normalize(donation, event, version):
         "currency": str(donation["currency"]).upper(),
         "status": str(donation["status"]).lower(),
         "donationDate": timestamp(donation["donation_date"]).isoformat(),
-        "displayName": display.strip()[:80] if consented else "Anonymous supporter",
+        "displayName": display.strip()[:80] if consented else ANONYMOUS,
         "version": version,
     }
 
@@ -201,10 +202,14 @@ class DonationStore:
                 continue
             total += amount
             if "ornamentId" in row:
+                # An admin sets nameHidden on a row to hide an unsuitable name.
+                # Payment writes never touch it, so syncs cannot undo it.
                 ornaments.append(
                     {
                         "ornamentId": row["ornamentId"],
-                        "displayName": row["displayName"],
+                        "displayName": (
+                            ANONYMOUS if row.get("nameHidden") else row["displayName"]
+                        ),
                         "slot": row.get("slot"),
                     }
                 )

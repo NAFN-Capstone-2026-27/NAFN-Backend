@@ -567,6 +567,31 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(self.public()["ornaments"], [])
         self.assertEqual(self.public()["event"]["totalRaised"], 0)
 
+    def test_hidden_name_stays_anonymous_through_later_writes(self):
+        self.store.process(gift(), VERSION)
+        original = self.public()["ornaments"][0]
+        key = {"eventId": "christmas-2026", "donationId": "1"}
+
+        def set_hidden(hidden):
+            self.store.donations.update_item(
+                Key=key,
+                UpdateExpression="SET nameHidden = :h",
+                ExpressionAttributeValues={":h": hidden},
+            )
+
+        set_hidden(True)
+        self.assertEqual(
+            self.public()["ornaments"],
+            [{**original, "displayName": "Anonymous supporter"}],
+        )
+        self.store.process(gift(), VERSION + "1")
+        self.assertEqual(
+            self.public()["ornaments"][0]["displayName"], "Anonymous supporter"
+        )
+        self.assertEqual(self.public()["event"]["totalRaised"], 25)
+        set_hidden(False)
+        self.assertEqual(self.public()["ornaments"], [original])
+
     def test_null_questions_produce_an_anonymous_ornament(self):
         self.store.process(gift(questions=None), VERSION)
         self.assertEqual(
