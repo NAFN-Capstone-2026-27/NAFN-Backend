@@ -42,6 +42,7 @@
         "secondary_regions": [],
         "frontend_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:prod",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:prod",
+        "donorbox_signature_secret_name": "nafn/prod/donorbox-webhook",
         "donorbox_api_secret_name": "nafn/prod/donorbox-api",
         "cors_allow_origins": ["*"]
       },
@@ -56,6 +57,7 @@
         "secondary_regions": [],
         "frontend_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Web-Frontend@1407947963:environment:staging",
         "cdk_deploy_github_oidc_subject": "repo:NAFN-Capstone-2026-27@337576140/NAFN-Backend@1399005057:environment:staging",
+        "donorbox_signature_secret_name": "nafn/staging/donorbox-webhook",
         "donorbox_api_secret_name": "nafn/staging/donorbox-api"
       }
     }

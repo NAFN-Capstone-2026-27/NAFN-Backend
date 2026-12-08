@@ -101,18 +101,33 @@ class AppEnvironmentTests(unittest.TestCase):
                             json.loads(variables["DONATION_EVENT"])["campaign_id"],
                             "911521",
                         )
-                    # Every environment syncs from Donorbox in its primary region;
-                    # only dev receives the webhook.
-                    integration_enabled = region == "us-east-1"
+                    # Secrets follow cdk.json: the webhook secret in every region,
+                    # the API secret and its sync schedule in the primary only.
+                    environment = self.config[name]
+                    webhook_secret = environment.get("donorbox_signature_secret_name")
+                    api_secret = (
+                        environment.get("donorbox_api_secret_name")
+                        if region == environment["primary_region"]
+                        else None
+                    )
+                    integration_enabled = api_secret is not None
                     self.assertEqual(
-                        "DONORBOX_SIGNATURE_SECRET_ID"
-                        in donation_functions["receive_donation.handler"],
-                        name == "dev",
+                        donation_functions["receive_donation.handler"].get(
+                            "DONORBOX_SIGNATURE_SECRET_ID"
+                        ),
+                        webhook_secret,
                     )
                     self.assertEqual(
-                        "DONORBOX_API_SECRET_ID"
-                        in donation_functions["sync_donations.handler"],
-                        integration_enabled,
+                        donation_functions["sync_donations.handler"].get(
+                            "DONORBOX_API_SECRET_ID"
+                        ),
+                        api_secret,
+                    )
+                    self.assertFalse(
+                        any(
+                            "SECRET" in key
+                            for key in donation_functions["list_ornaments.handler"]
+                        )
                     )
                     schedule = next(
                         r["Properties"]
