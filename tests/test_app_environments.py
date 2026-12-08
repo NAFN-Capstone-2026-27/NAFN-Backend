@@ -101,7 +101,9 @@ class AppEnvironmentTests(unittest.TestCase):
                             json.loads(variables["DONATION_EVENT"])["campaign_id"],
                             "911521",
                         )
-                    integration_enabled = name == "dev" and region == "us-east-1"
+                    # Every environment syncs from Donorbox in its primary region;
+                    # only dev receives the webhook.
+                    integration_enabled = region == "us-east-1"
                     self.assertEqual(
                         "DONORBOX_SIGNATURE_SECRET_ID"
                         in donation_functions["receive_donation.handler"],
