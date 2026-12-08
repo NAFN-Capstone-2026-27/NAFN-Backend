@@ -1,0 +1,59 @@
+"""POST /donations: authenticated Donorbox v2 notifications only."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+
+from common import json_response
+from donation_config import configured_event, timestamp
+from donations import DonationStore, make_version
+from donorbox_secrets import load_json_secret
+
+
+def verify_signature(body, header, secret):
+    try:
+        sent_at, signature = header.split(",")
+        if abs(time.time() - int(sent_at)) > 60:
+            return False
+        expected = hmac.new(
+            secret.encode(), sent_at.encode() + b"." + body, hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(expected, signature)
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def handler(event, context):
+    config = configured_event()
+    secret_id = os.environ.get("DONORBOX_SIGNATURE_SECRET_ID")
+    if config is None or not secret_id:
+        return json_response(503, {"error": "Donation integration is not configured."})
+    secret = load_json_secret(secret_id, ("signatureSecret",))["signatureSecret"]
+    try:
+        raw = event.get("body", "")
+        body = (
+            base64.b64decode(raw, validate=True)
+            if event.get("isBase64Encoded")
+            else raw.encode()
+        )
+    except (ValueError, AttributeError):
+        return json_response(400, {"error": "Invalid request body."})
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    if not verify_signature(body, headers.get("donorbox-signature"), secret):
+        return json_response(401, {"error": "Invalid Donorbox signature."})
+    store = DonationStore(config)
+    try:
+        payload = json.loads(body)
+        if payload.get("event_name") not in ("donation.created", "donation.updated"):
+            return json_response(200, {"status": "ignored"})
+        version = make_version(
+            timestamp(payload["created_at"]), int(payload["event_id"])
+        )
+        # Processing validates before writing; AWS failures propagate for retry.
+        status = store.process(payload["donation"], version)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return json_response(400, {"error": "Invalid Donorbox v2 donation event."})
+    return json_response(200, {"status": status})

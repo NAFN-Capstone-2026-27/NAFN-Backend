@@ -5,6 +5,8 @@ from constructs import Construct
 PARTNERS_TABLE_NAME = "NAFN-Partners"
 RESOURCES_TABLE_NAME = "NAFN-Resources"
 PARTNER_EIN_RESERVATIONS_TABLE_NAME = "NAFN-PartnerEinReservations"
+DONATIONS_TABLE_NAME = "NAFN-Donations"
+ORNAMENT_SLOTS_TABLE_NAME = "NAFN-OrnamentSlots"
 
 
 class NafnDataStack(Stack):
@@ -45,6 +47,29 @@ class NafnDataStack(Stack):
             "ein",
         )
 
+        # One row per stored donation. A donation that counts toward the event
+        # also carries its public ornamentId and, when one was free, its slot.
+        self.donations_table = self._event_table(
+            "NafnDonationsTable",
+            DONATIONS_TABLE_NAME,
+            "donationId",
+            dynamodb.AttributeType.STRING,
+        )
+        # One reservation per taken tree position, like the EIN reservations:
+        # the key makes a second claim on the same slot fail.
+        self.ornament_slots_table = self._event_table(
+            "NafnOrnamentSlotsTable",
+            ORNAMENT_SLOTS_TABLE_NAME,
+            "slot",
+            dynamodb.AttributeType.NUMBER,
+        )
+        CfnOutput(self, "DonationsTableName", value=self.donations_table.table_name)
+        CfnOutput(
+            self,
+            "OrnamentSlotsTableName",
+            value=self.ornament_slots_table.table_name,
+        )
+
         CfnOutput(self, "PartnersTableName", value=self.partners_table.table_name)
         CfnOutput(self, "ResourcesTableName", value=self.resources_table.table_name)
         CfnOutput(
@@ -53,7 +78,16 @@ class NafnDataStack(Stack):
             value=self.partner_ein_reservations_table.table_name,
         )
 
-    def _table(self, construct_id, table_name, key):
+    def _event_table(self, construct_id, table_name, sort_key, sort_key_type):
+        return self._table(
+            construct_id,
+            table_name,
+            "eventId",
+            sort_key=dynamodb.Attribute(name=sort_key, type=sort_key_type),
+            deletion_protection=True,
+        )
+
+    def _table(self, construct_id, table_name, key, **options):
         return dynamodb.TableV2(
             self,
             construct_id,
@@ -66,6 +100,7 @@ class NafnDataStack(Stack):
                 point_in_time_recovery_enabled=True
             ),
             removal_policy=RemovalPolicy.RETAIN,
+            **options,
             replicas=[
                 dynamodb.ReplicaTableProps(region=region)
                 for region in self.replica_regions

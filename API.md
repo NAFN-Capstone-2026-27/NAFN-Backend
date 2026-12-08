@@ -27,8 +27,11 @@ base URL; there is no `/api` prefix.
 | GET | `/partners` | 200, `{ "partners": [...] }` |
 | POST | `/resources` | 201, created resource object |
 | GET | `/resources` | 200, `{ "resources": [...] }` |
+| GET | `/ornaments` | 200, public ornaments and event progress |
+| POST | `/donations` | 200, Donorbox webhook processing result |
 
-- The API is not secure for now: it has no authentication or authorization.
+- Partner/resource routes have no authentication or authorization. `POST /donations`
+  requires Donorbox signature verification; `GET /ornaments` is public.
 - Use GET/POST and `Content-Type: application/json`. Do not send cookies with
   `credentials: "include"`; credentialed CORS is not enabled.
 - Send JSON objects. Unknown fields,
@@ -36,20 +39,68 @@ base URL; there is no `/api` prefix.
 - Invalid JSON/non-object input returns 400 with `{"error":"..."}`. Invalid
   fields return 400 with `{"errors":["..."]}`. Server failures may return 5xx;
   a failed response can occur after the write succeeds. Only partner submissions
-  with an EIN support safe retries. For other submissions, check the saved
+  with an EIN support safe retries among the public submission forms. Donorbox
+  webhooks deduplicate by donation ID. For other submissions, check the saved
   records before submitting again.
-- GET endpoints return all records for the demo dataset, with no pagination,
-  filters, or guaranteed order. Sort/filter the returned arrays in the frontend.
-- GET endpoints are eventually consistent: a record created moments ago can be
-  missing from the list briefly, usually for under a second. Use the POST
-  response to show a new record instead of re-fetching the list, and wait
-  before treating a missing record as a failed submission.
+- GET endpoints return all matching records without pagination. Partner/resource
+  arrays have no guaranteed order; sort them in the frontend. Ornament results
+  are ordered by their assigned slot.
+- Partner/resource GET endpoints use eventually consistent reads, so a recent
+  write can be missing briefly. Use the POST response to show a new record.
+  `GET /ornaments` reads the event with one strongly consistent query.
 - Requests are limited to about 10/second with burst capacity of 20 across callers.
   Handle HTTP 429 (too many requests). Unknown routes return 404.
 - `GET /health` exists for Route 53 health checks and returns 200 or 503 with
   the serving region. Frontends should not call it.
 - There are no update/delete endpoints or individual-record GET endpoints.
   Partner links do not grant ownership or editing permissions.
+
+## Donation tree
+
+`GET /ornaments` returns the configured event's public supporter representation:
+
+```json
+{
+  "ornaments": [
+    { "ornamentId": "opaque-public-id", "displayName": "Jane S.", "slot": 0 }
+  ],
+  "event": { "totalRaised": 25 }
+}
+```
+
+Slots are zero-based indexes into the frontend's static layout. `slot: null`
+means that donation counts toward progress but has no visible ornament until
+capacity is added. The MVP has no separate supporter list.
+There is one ornament per qualifying donation, including repeat gifts from the
+same donor. Each uses that payment's own tree consent and display name. Retries
+or updates to the same payment reuse its ornament ID and slot. `totalRaised` is
+in USD, net of refunds. The API returns all
+ornaments for this small event without pagination or filters.
+No donor contact details, Donorbox donor IDs, or individual amounts are public.
+The fundraising goal is configured in the frontend; progress is calculated from
+`event.totalRaised`. Responses use `Cache-Control: no-store`; the page refreshes
+every 30 seconds.
+If the event is disabled, the response is `{"ornaments":[],"event":null}`.
+
+To hide an unsuitable display name, open the `NAFN-Donations` table in the
+DynamoDB console (primary region), query partition `eventId = <event id>`, and
+find the row by `displayName`. Add a Boolean attribute `nameHidden` set to
+`true` and save. The ornament keeps its position, shows "Anonymous supporter"
+on the next page refresh, and still counts toward the total. Webhooks and the
+hourly sync never change `nameHidden`, so the name stays hidden; remove the
+attribute or set it to `false` to show the name again. Editing `displayName`
+directly does not work, because the next sync rewrites it.
+
+`POST /donations` is exclusively for Donorbox v2 notifications, not browser
+submissions. Supply the provider's original body and `Donorbox-Signature` header.
+Supported events are `donation.created` and `donation.updated`. Responses are
+200 with `{"status":"processed"}` or `{"status":"ignored"}`, 401 for invalid
+signatures, 400 for signed malformed events, and 503 when unconfigured. Writes
+are idempotent by event/donation ID; duplicates also repair partial processing.
+Only the configured campaign and eligible payments affect public totals.
+
+The donation sync runs as a manually invokable and hourly scheduled Lambda, not
+an HTTP endpoint.
 
 ## Partners
 

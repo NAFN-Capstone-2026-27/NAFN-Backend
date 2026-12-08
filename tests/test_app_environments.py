@@ -83,6 +83,61 @@ class AppEnvironmentTests(unittest.TestCase):
                     Template.from_json(template).resource_count_is(
                         "AWS::Route53::HealthCheck", 1 if len(regions) > 1 else 0
                     )
+                    donation_functions = {
+                        r["Properties"]["Handler"]: r["Properties"]["Environment"][
+                            "Variables"
+                        ]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"]["Handler"]
+                        in (
+                            "receive_donation.handler",
+                            "sync_donations.handler",
+                            "list_ornaments.handler",
+                        )
+                    }
+                    for variables in donation_functions.values():
+                        self.assertEqual(
+                            json.loads(variables["DONATION_EVENT"])["campaign_id"],
+                            "911521",
+                        )
+                    # Secrets follow cdk.json: the webhook secret in every region,
+                    # the API secret and its sync schedule in the primary only.
+                    environment = self.config[name]
+                    webhook_secret = environment.get("donorbox_signature_secret_name")
+                    api_secret = (
+                        environment.get("donorbox_api_secret_name")
+                        if region == environment["primary_region"]
+                        else None
+                    )
+                    integration_enabled = api_secret is not None
+                    self.assertEqual(
+                        donation_functions["receive_donation.handler"].get(
+                            "DONORBOX_SIGNATURE_SECRET_ID"
+                        ),
+                        webhook_secret,
+                    )
+                    self.assertEqual(
+                        donation_functions["sync_donations.handler"].get(
+                            "DONORBOX_API_SECRET_ID"
+                        ),
+                        api_secret,
+                    )
+                    self.assertFalse(
+                        any(
+                            "SECRET" in key
+                            for key in donation_functions["list_ornaments.handler"]
+                        )
+                    )
+                    schedule = next(
+                        r["Properties"]
+                        for r in template["Resources"].values()
+                        if r["Type"] == "AWS::Scheduler::Schedule"
+                    )
+                    self.assertEqual(
+                        schedule["State"],
+                        "ENABLED" if integration_enabled else "DISABLED",
+                    )
                     api = template["Resources"]["NafnApi5CAE70CD"]
                     cors = api["Properties"]["CorsConfiguration"]
                     self.assertEqual(cors["AllowOrigins"], ["*"])

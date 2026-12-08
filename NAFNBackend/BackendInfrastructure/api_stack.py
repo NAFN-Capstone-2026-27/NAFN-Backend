@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from aws_cdk import (
@@ -13,10 +14,15 @@ from aws_cdk import (
     aws_logs as logs,
     aws_route53 as route53,
     aws_route53_targets as route53_targets,
+    aws_scheduler as scheduler,
+    aws_scheduler_targets as scheduler_targets,
+    aws_secretsmanager as secretsmanager,
 )
 from constructs import Construct
 
 from NAFNBackend.BackendInfrastructure.data_stack import (
+    DONATIONS_TABLE_NAME,
+    ORNAMENT_SLOTS_TABLE_NAME,
     PARTNER_EIN_RESERVATIONS_TABLE_NAME,
     PARTNERS_TABLE_NAME,
     RESOURCES_TABLE_NAME,
@@ -47,6 +53,9 @@ class NafnApiStack(Stack):
         hosted_zone_id: str,
         hosted_zone_name: str,
         cors_allow_origins: list[str] | None = None,
+        donation_event: dict | None = None,
+        donorbox_signature_secret_name: str | None = None,
+        donorbox_api_secret_name: str | None = None,
         enable_health_check: bool = False,
         **kwargs,
     ) -> None:
@@ -58,6 +67,12 @@ class NafnApiStack(Stack):
         )
         self.resources_table = dynamodb.TableV2.from_table_name(
             self, "NafnResourcesTable", RESOURCES_TABLE_NAME
+        )
+        self.donations_table = dynamodb.TableV2.from_table_name(
+            self, "NafnDonationsTable", DONATIONS_TABLE_NAME
+        )
+        self.ornament_slots_table = dynamodb.TableV2.from_table_name(
+            self, "NafnOrnamentSlotsTable", ORNAMENT_SLOTS_TABLE_NAME
         )
         self.partner_ein_reservations_table = dynamodb.TableV2.from_table_name(
             self,
@@ -200,6 +215,77 @@ class NafnApiStack(Stack):
         )
         self.resources_table.grant(self.list_resources_function, "dynamodb:Scan")
 
+        if donation_event:
+            # Use the same configuration validation at synthesis and runtime.
+            import importlib
+
+            config_module = importlib.import_module(
+                "NAFNBackend.BackendInfrastructure.lambda.donation_config"
+            )
+            config_module.DonationEvent.from_dict(donation_event)
+        donation_environment = {
+            "DONATIONS_TABLE_NAME": DONATIONS_TABLE_NAME,
+            "ORNAMENT_SLOTS_TABLE_NAME": ORNAMENT_SLOTS_TABLE_NAME,
+            "DONATION_EVENT": json.dumps(donation_event or {}),
+        }
+        self.list_ornaments_function = self._route(
+            "NafnListOrnaments",
+            "list_ornaments.handler",
+            apigw.HttpMethod.GET,
+            "/ornaments",
+            donation_environment,
+        )
+        self.donations_table.grant(self.list_ornaments_function, "dynamodb:Query")
+        self.receive_donation_function = self._route(
+            "NafnReceiveDonation",
+            "receive_donation.handler",
+            apigw.HttpMethod.POST,
+            "/donations",
+            donation_environment,
+        )
+        self._grant_donation_writer(self.receive_donation_function)
+        self._use_secret(
+            self.receive_donation_function,
+            "DonorboxWebhookSecret",
+            "DONORBOX_SIGNATURE_SECRET_ID",
+            donorbox_signature_secret_name,
+        )
+
+        self.sync_donations_function = self._function(
+            "NafnSyncDonations",
+            "sync_donations.handler",
+            donation_environment,
+            timeout=Duration.minutes(2),
+            retry_attempts=2,
+            max_event_age=Duration.hours(1),
+        )
+        self._grant_donation_writer(self.sync_donations_function)
+        self._use_secret(
+            self.sync_donations_function,
+            "DonorboxApiSecret",
+            "DONORBOX_API_SECRET_ID",
+            donorbox_api_secret_name,
+        )
+        self.donation_sync_schedule = scheduler.Schedule(
+            self,
+            "NafnDonationSyncSchedule",
+            schedule=scheduler.ScheduleExpression.rate(Duration.hours(1)),
+            time_window=scheduler.TimeWindow.off(),
+            target=scheduler_targets.LambdaInvoke(
+                self.sync_donations_function,
+                input=scheduler.ScheduleTargetInput.from_object({}),
+                retry_attempts=2,
+                max_event_age=Duration.hours(1),
+            ),
+            enabled=bool(donation_event and donorbox_api_secret_name),
+            description="Reconcile Donorbox donations hourly",
+        )
+        CfnOutput(
+            self,
+            "DonationSyncFunctionName",
+            value=self.sync_donations_function.function_name,
+        )
+
         # Route 53 health checks will call this in every region.
         self.health_function = self._route(
             "NafnHealth",
@@ -232,18 +318,31 @@ class NafnApiStack(Stack):
         )
         return domain
 
-    def _route(self, name, handler, method, path, environment):
-        """Create a Lambda handler and route `method path` on the API to it."""
-        function = lambda_.Function(
+    def _use_secret(self, function, construct_id, variable, secret_name):
+        """Give a function a secret's name and permission to read its value."""
+        if not secret_name:
+            return
+        function.add_environment(variable, secret_name)
+        secretsmanager.Secret.from_secret_name_v2(
+            self, construct_id, secret_name
+        ).grant_read(function)
+
+    def _grant_donation_writer(self, function):
+        self.donations_table.grant(function, "dynamodb:GetItem", "dynamodb:UpdateItem")
+        self.ornament_slots_table.grant(function, "dynamodb:Query", "dynamodb:PutItem")
+
+    def _function(self, name, handler, environment, **options):
+        return lambda_.Function(
             self,
             f"{name}Function",
             runtime=lambda_.Runtime.PYTHON_3_13,
             architecture=lambda_.Architecture.ARM_64,
             handler=handler,
             code=self.lambda_code,
-            timeout=Duration.seconds(10),
+            timeout=options.pop("timeout", Duration.seconds(10)),
             memory_size=256,
             environment=environment,
+            **options,
             log_group=logs.LogGroup(
                 self,
                 f"{name}Logs",
@@ -251,6 +350,10 @@ class NafnApiStack(Stack):
                 removal_policy=RemovalPolicy.DESTROY,
             ),
         )
+
+    def _route(self, name, handler, method, path, environment):
+        """Create a Lambda handler and route `method path` on the API to it."""
+        function = self._function(name, handler, environment)
         self.api.add_routes(
             path=path,
             methods=[method],
