@@ -8,7 +8,7 @@ from aws_cdk.assertions import Template
 from NAFNBackend.BackendInfrastructure.api_stack import NafnApiStack
 from NAFNBackend.BackendInfrastructure.data_stack import (
     DONATIONS_TABLE_NAME,
-    ORNAMENTS_TABLE_NAME,
+    ORNAMENT_SLOTS_TABLE_NAME,
     PARTNER_EIN_RESERVATIONS_TABLE_NAME,
     PARTNERS_TABLE_NAME,
     RESOURCES_TABLE_NAME,
@@ -45,7 +45,7 @@ class DataStackTests(unittest.TestCase):
                 "NAFN-Resources",
                 "NAFN-PartnerEinReservations",
                 "NAFN-Donations",
-                "NAFN-Ornaments",
+                "NAFN-OrnamentSlots",
             },
         )
         for name, key in (
@@ -83,9 +83,9 @@ class DataStackTests(unittest.TestCase):
         )
 
     def test_event_tables_have_event_partitions_and_retained_protected_storage(self):
-        for table, name, sort_key in (
-            (self.stack.donations_table, DONATIONS_TABLE_NAME, "donationId"),
-            (self.stack.ornaments_table, ORNAMENTS_TABLE_NAME, "ornamentKey"),
+        for table, name, sort_key, sort_type in (
+            (self.stack.donations_table, DONATIONS_TABLE_NAME, "donationId", "S"),
+            (self.stack.ornament_slots_table, ORNAMENT_SLOTS_TABLE_NAME, "slot", "N"),
         ):
             resource = self.template["Resources"][
                 self.stack.get_logical_id(table.node.default_child)
@@ -98,6 +98,10 @@ class DataStackTests(unittest.TestCase):
                     {"AttributeName": "eventId", "KeyType": "HASH"},
                     {"AttributeName": sort_key, "KeyType": "RANGE"},
                 ],
+            )
+            self.assertIn(
+                {"AttributeName": sort_key, "AttributeType": sort_type},
+                props["AttributeDefinitions"],
             )
             self.assertEqual(props["BillingMode"], "PAY_PER_REQUEST")
             self.assertEqual(resource["DeletionPolicy"], "Retain")
@@ -114,7 +118,7 @@ class DataStackTests(unittest.TestCase):
             ("PartnersTableName", self.stack.partners_table),
             ("ResourcesTableName", self.stack.resources_table),
             ("DonationsTableName", self.stack.donations_table),
-            ("OrnamentsTableName", self.stack.ornaments_table),
+            ("OrnamentSlotsTableName", self.stack.ornament_slots_table),
             (
                 "PartnerEinReservationsTableName",
                 self.stack.partner_ein_reservations_table,
@@ -238,7 +242,7 @@ class ApiStackTests(unittest.TestCase):
                 variables,
                 {
                     "DONATIONS_TABLE_NAME": DONATIONS_TABLE_NAME,
-                    "ORNAMENTS_TABLE_NAME": ORNAMENTS_TABLE_NAME,
+                    "ORNAMENT_SLOTS_TABLE_NAME": ORNAMENT_SLOTS_TABLE_NAME,
                     "DONATION_EVENT": "{}",
                 },
             )
@@ -247,7 +251,7 @@ class ApiStackTests(unittest.TestCase):
                     statement["Resource"],
                     (
                         self.table_arn(DONATIONS_TABLE_NAME),
-                        self.table_arn(ORNAMENTS_TABLE_NAME),
+                        self.table_arn(ORNAMENT_SLOTS_TABLE_NAME),
                     ),
                 )
         read_actions = {
@@ -272,7 +276,6 @@ class ApiStackTests(unittest.TestCase):
                 donation_event={
                     "event_id": "christmas-2026",
                     "campaign_id": "911521",
-                    "name": "Christmas Giving",
                     "start": "2026-12-01",
                     "end": "2027-01-01",
                 },

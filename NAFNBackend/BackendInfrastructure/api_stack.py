@@ -22,7 +22,7 @@ from constructs import Construct
 
 from NAFNBackend.BackendInfrastructure.data_stack import (
     DONATIONS_TABLE_NAME,
-    ORNAMENTS_TABLE_NAME,
+    ORNAMENT_SLOTS_TABLE_NAME,
     PARTNER_EIN_RESERVATIONS_TABLE_NAME,
     PARTNERS_TABLE_NAME,
     RESOURCES_TABLE_NAME,
@@ -71,8 +71,8 @@ class NafnApiStack(Stack):
         self.donations_table = dynamodb.TableV2.from_table_name(
             self, "NafnDonationsTable", DONATIONS_TABLE_NAME
         )
-        self.ornaments_table = dynamodb.TableV2.from_table_name(
-            self, "NafnOrnamentsTable", ORNAMENTS_TABLE_NAME
+        self.ornament_slots_table = dynamodb.TableV2.from_table_name(
+            self, "NafnOrnamentSlotsTable", ORNAMENT_SLOTS_TABLE_NAME
         )
         self.partner_ein_reservations_table = dynamodb.TableV2.from_table_name(
             self,
@@ -225,7 +225,7 @@ class NafnApiStack(Stack):
             config_module.DonationEvent.from_dict(donation_event)
         donation_environment = {
             "DONATIONS_TABLE_NAME": DONATIONS_TABLE_NAME,
-            "ORNAMENTS_TABLE_NAME": ORNAMENTS_TABLE_NAME,
+            "ORNAMENT_SLOTS_TABLE_NAME": ORNAMENT_SLOTS_TABLE_NAME,
             "DONATION_EVENT": json.dumps(donation_event or {}),
         }
         self.list_ornaments_function = self._route(
@@ -236,7 +236,6 @@ class NafnApiStack(Stack):
             donation_environment,
         )
         self.donations_table.grant(self.list_ornaments_function, "dynamodb:Query")
-        self.ornaments_table.grant(self.list_ornaments_function, "dynamodb:Query")
         self.receive_donation_function = self._route(
             "NafnReceiveDonation",
             "receive_donation.handler",
@@ -329,14 +328,8 @@ class NafnApiStack(Stack):
         ).grant_read(function)
 
     def _grant_donation_writer(self, function):
-        self.donations_table.grant(function, "dynamodb:GetItem", "dynamodb:PutItem")
-        self.ornaments_table.grant(
-            function,
-            "dynamodb:GetItem",
-            "dynamodb:PutItem",
-            "dynamodb:Query",
-            "dynamodb:UpdateItem",
-        )
+        self.donations_table.grant(function, "dynamodb:GetItem", "dynamodb:UpdateItem")
+        self.ornament_slots_table.grant(function, "dynamodb:Query", "dynamodb:PutItem")
 
     def _function(self, name, handler, environment, **options):
         return lambda_.Function(

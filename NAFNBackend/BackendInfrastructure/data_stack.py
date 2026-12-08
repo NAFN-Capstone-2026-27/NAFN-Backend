@@ -6,7 +6,7 @@ PARTNERS_TABLE_NAME = "NAFN-Partners"
 RESOURCES_TABLE_NAME = "NAFN-Resources"
 PARTNER_EIN_RESERVATIONS_TABLE_NAME = "NAFN-PartnerEinReservations"
 DONATIONS_TABLE_NAME = "NAFN-Donations"
-ORNAMENTS_TABLE_NAME = "NAFN-Ornaments"
+ORNAMENT_SLOTS_TABLE_NAME = "NAFN-OrnamentSlots"
 
 
 class NafnDataStack(Stack):
@@ -47,14 +47,28 @@ class NafnDataStack(Stack):
             "ein",
         )
 
+        # One row per stored donation. A donation that counts toward the event
+        # also carries its public ornamentId and, when one was free, its slot.
         self.donations_table = self._event_table(
-            "NafnDonationsTable", DONATIONS_TABLE_NAME, "donationId"
+            "NafnDonationsTable",
+            DONATIONS_TABLE_NAME,
+            "donationId",
+            dynamodb.AttributeType.STRING,
         )
-        self.ornaments_table = self._event_table(
-            "NafnOrnamentsTable", ORNAMENTS_TABLE_NAME, "ornamentKey"
+        # One reservation per taken tree position, like the EIN reservations:
+        # the key makes a second claim on the same slot fail.
+        self.ornament_slots_table = self._event_table(
+            "NafnOrnamentSlotsTable",
+            ORNAMENT_SLOTS_TABLE_NAME,
+            "slot",
+            dynamodb.AttributeType.NUMBER,
         )
         CfnOutput(self, "DonationsTableName", value=self.donations_table.table_name)
-        CfnOutput(self, "OrnamentsTableName", value=self.ornaments_table.table_name)
+        CfnOutput(
+            self,
+            "OrnamentSlotsTableName",
+            value=self.ornament_slots_table.table_name,
+        )
 
         CfnOutput(self, "PartnersTableName", value=self.partners_table.table_name)
         CfnOutput(self, "ResourcesTableName", value=self.resources_table.table_name)
@@ -64,14 +78,12 @@ class NafnDataStack(Stack):
             value=self.partner_ein_reservations_table.table_name,
         )
 
-    def _event_table(self, construct_id, table_name, sort_key):
+    def _event_table(self, construct_id, table_name, sort_key, sort_key_type):
         return self._table(
             construct_id,
             table_name,
             "eventId",
-            sort_key=dynamodb.Attribute(
-                name=sort_key, type=dynamodb.AttributeType.STRING
-            ),
+            sort_key=dynamodb.Attribute(name=sort_key, type=sort_key_type),
             deletion_protection=True,
         )
 

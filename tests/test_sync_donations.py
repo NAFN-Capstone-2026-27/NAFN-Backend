@@ -194,4 +194,3 @@ class SyncIntegrationTests(unittest.TestCase):
         self.assertEqual(len(second["ornaments"]), 2)
         self.assertEqual(second["ornaments"][1]["displayName"], "Anonymous supporter")
         self.assertEqual(second["event"]["totalRaised"], 50)
-        self.assertEqual(second["event"]["donorCount"], 1)

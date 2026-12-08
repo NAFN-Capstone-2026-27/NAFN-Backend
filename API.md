@@ -47,8 +47,7 @@ base URL; there is no `/api` prefix.
   are ordered by their assigned slot.
 - Partner/resource GET endpoints use eventually consistent reads, so a recent
   write can be missing briefly. Use the POST response to show a new record.
-  `GET /ornaments` uses strongly consistent event queries; its two table reads
-  are not a single transactional snapshot.
+  `GET /ornaments` reads the event with one strongly consistent query.
 - Requests are limited to about 10/second with burst capacity of 20 across callers.
   Handle HTTP 429 (too many requests). Unknown routes return 404.
 - `GET /health` exists for Route 53 health checks and returns 200 or 503 with
@@ -65,18 +64,7 @@ base URL; there is no `/api` prefix.
   "ornaments": [
     { "ornamentId": "opaque-public-id", "displayName": "Jane S.", "slot": 0 }
   ],
-  "event": {
-    "id": "christmas-2026",
-    "name": "Christmas Giving",
-    "currency": "USD",
-    "totalRaised": 25,
-    "donorCount": 1,
-    "slotCount": 40,
-    "start": "2026-11-30T07:00:00+00:00",
-    "end": "2027-01-01T07:00:00+00:00",
-    "timezone": "America/Denver"
-  },
-  "updatedAt": "2026-12-04T10:00:00+00:00"
+  "event": { "totalRaised": 25 }
 }
 ```
 
@@ -85,8 +73,8 @@ means that donation counts toward progress but has no visible ornament until
 capacity is added. The MVP has no separate supporter list.
 There is one ornament per qualifying donation, including repeat gifts from the
 same donor. Each uses that payment's own tree consent and display name. Retries
-or updates to the same payment reuse its ornament ID and slot. `donorCount`
-counts distinct donors and is not the ornament count. The API returns all
+or updates to the same payment reuse its ornament ID and slot. `totalRaised` is
+in USD, net of refunds. The API returns all
 ornaments for this small event without pagination or filters.
 No donor contact details, Donorbox donor IDs, or individual amounts are public.
 The fundraising goal is configured in the frontend; progress is calculated from

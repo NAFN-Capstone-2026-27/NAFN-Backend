@@ -30,7 +30,6 @@ with patch.object(sys, "path", [str(LAMBDA_DIR), *sys.path]):
 CONFIG = {
     "event_id": "christmas-2026",
     "campaign_id": "911521",
-    "name": "Christmas Giving",
     "start": "2026-12-01T00:00:00",
     "end": "2027-01-01T00:00:00",
     "timezone": "America/Denver",
@@ -76,7 +75,7 @@ class DonationsTests(unittest.TestCase):
             {
                 "AWS_DEFAULT_REGION": "us-east-1",
                 "DONATIONS_TABLE_NAME": "test-donations",
-                "ORNAMENTS_TABLE_NAME": "test-ornaments",
+                "ORNAMENT_SLOTS_TABLE_NAME": "test-slots",
                 "DONATION_EVENT": json.dumps(CONFIG),
                 "DONORBOX_SIGNATURE_SECRET_ID": "test-webhook",
             },
@@ -84,9 +83,9 @@ class DonationsTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         db = boto3.resource("dynamodb", region_name="us-east-1")
-        for name, sort_key in (
-            ("test-donations", "donationId"),
-            ("test-ornaments", "ornamentKey"),
+        for name, sort_key, sort_type in (
+            ("test-donations", "donationId", "S"),
+            ("test-slots", "slot", "N"),
         ):
             db.create_table(
                 TableName=name,
@@ -96,7 +95,7 @@ class DonationsTests(unittest.TestCase):
                 ],
                 AttributeDefinitions=[
                     {"AttributeName": "eventId", "AttributeType": "S"},
-                    {"AttributeName": sort_key, "AttributeType": "S"},
+                    {"AttributeName": sort_key, "AttributeType": sort_type},
                 ],
                 BillingMode="PAY_PER_REQUEST",
             )
@@ -117,7 +116,6 @@ class DonationsTests(unittest.TestCase):
         self.assertNotEqual(result["ornaments"][1]["ornamentId"], first["ornamentId"])
         self.assertEqual([o["slot"] for o in result["ornaments"]], [0, 1])
         self.assertEqual(result["event"]["totalRaised"], 50)
-        self.assertEqual(result["event"]["donorCount"], 1)
         self.assertEqual(first["slot"], 0)
         self.assertEqual(first["displayName"], "Jane S.")
 
@@ -219,7 +217,6 @@ class DonationsTests(unittest.TestCase):
                         self.config,
                         VERSION,
                     )
-                    self.assertEqual(item["anonymous"], answer != "Yes")
                     self.assertEqual(
                         item["displayName"],
                         "Tree alias" if answer == "Yes" else "Anonymous supporter",
@@ -259,7 +256,6 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(result["ornaments"][0], original)
         self.assertEqual(result["ornaments"][1]["displayName"], "Anonymous supporter")
         self.assertEqual(result["event"]["totalRaised"], 50)
-        self.assertEqual(result["event"]["donorCount"], 1)
 
     def test_later_named_gift_does_not_reveal_earlier_anonymous_ornament(self):
         self.store.process(gift(questions=[]), VERSION)
@@ -289,7 +285,6 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(
             [o["displayName"] for o in result["ornaments"]], ["New name", "Jane S."]
         )
-        self.assertEqual(result["event"]["donorCount"], 1)
 
     def test_same_timestamp_donations_get_independent_ornaments(self):
         self.store.process(gift(9, questions=[]), VERSION)
@@ -359,7 +354,7 @@ class DonationsTests(unittest.TestCase):
 
     def test_retry_repairs_donation_saved_before_ornament_creation(self):
         with patch.object(
-            self.store, "ensure_ornament", side_effect=RuntimeError("interrupted")
+            self.store, "assign_ornament", side_effect=RuntimeError("interrupted")
         ):
             with self.assertRaises(RuntimeError):
                 self.store.process(gift(), VERSION)
@@ -369,16 +364,22 @@ class DonationsTests(unittest.TestCase):
         self.assertEqual(self.public()["event"]["totalRaised"], 25)
 
     def test_retry_reuses_slot_claim_when_assignment_write_fails(self):
+        payment_write = self.store.donations.update_item
+
+        def fail_slot_assignment(**request):
+            if "#slot" in request["ExpressionAttributeNames"]:
+                raise RuntimeError("interrupted")
+            return payment_write(**request)
+
         with patch.object(
-            self.store.ornaments, "update_item", side_effect=RuntimeError("interrupted")
+            self.store.donations, "update_item", side_effect=fail_slot_assignment
         ):
             with self.assertRaises(RuntimeError):
                 self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"], [])
         self.store.process(gift(), VERSION)
         self.assertEqual(self.public()["ornaments"][0]["slot"], 0)
-        self.assertEqual(
-            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 1
-        )
+        self.assertEqual(len(self.store._items(self.store.slots)), 1)
 
     def test_concurrent_donors_have_distinct_slots_and_overflow_stays_in_list(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -402,33 +403,30 @@ class DonationsTests(unittest.TestCase):
                 )
             )
         self.assertEqual(len(self.public()["ornaments"]), 4)
-        self.assertEqual(
-            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 4
-        )
+        self.assertEqual(len(self.store._items(self.store.slots)), 4)
         self.assertEqual(self.public()["event"]["totalRaised"], 100)
-        self.assertEqual(self.public()["event"]["donorCount"], 1)
 
     def test_concurrent_retries_of_same_donation_reserve_one_position(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda _: self.store.process(gift(), VERSION), range(4)))
         self.assertEqual(len(self.public()["ornaments"]), 1)
-        self.assertEqual(
-            len(self.store._items(self.store.ornaments, prefix="SLOT#")), 1
-        )
+        self.assertEqual(len(self.store._items(self.store.slots)), 1)
         self.assertEqual(self.public()["event"]["totalRaised"], 25)
 
-    def test_replay_rebuilds_cleared_ornaments_without_changing_payments(self):
+    def test_replay_rebuilds_a_cleared_event(self):
         self.store.process(gift(), VERSION)
         self.store.process(gift(2), VERSION)
-        payments = self.store._items(self.store.donations)
-        for item in self.store._items(self.store.ornaments):
-            self.store.ornaments.delete_item(
-                Key={"eventId": item["eventId"], "ornamentKey": item["ornamentKey"]}
-            )
+        for table, sort_key in (
+            (self.store.donations, "donationId"),
+            (self.store.slots, "slot"),
+        ):
+            for item in self.store._items(table):
+                table.delete_item(
+                    Key={"eventId": item["eventId"], sort_key: item[sort_key]}
+                )
         self.assertEqual(self.public()["ornaments"], [])
         self.store.process(gift(), VERSION)
         self.store.process(gift(2), VERSION)
-        self.assertEqual(self.store._items(self.store.donations), payments)
         self.assertEqual(len(self.public()["ornaments"]), 2)
         self.assertEqual([o["slot"] for o in self.public()["ornaments"]], [0, 1])
         self.assertEqual(self.public()["event"]["totalRaised"], 50)
@@ -510,11 +508,11 @@ class DonationsTests(unittest.TestCase):
                     "Message": "Try again",
                 }
             },
-            "PutItem",
+            "UpdateItem",
         )
         with (
             patch.object(receiver, "DonationStore", return_value=self.store),
-            patch.object(self.store.donations, "put_item", side_effect=error),
+            patch.object(self.store.donations, "update_item", side_effect=error),
             self.assertRaises(error_type),
         ):
             receiver.handler(self.signed_request(), None)
@@ -529,6 +527,45 @@ class DonationsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 donations.money(value)
         self.assertEqual(donations.money("0.10"), Decimal("0.10"))
+
+    def test_public_response_and_stored_rows_hold_only_used_fields(self):
+        self.store.process(gift(), VERSION)
+        self.assertEqual(set(self.public()), {"ornaments", "event"})
+        self.assertEqual(self.public()["event"], {"totalRaised": 25})
+        (row,) = self.store._items(self.store.donations)
+        self.assertEqual(
+            set(row),
+            {
+                "eventId",
+                "donationId",
+                "amount",
+                "refunded",
+                "currency",
+                "status",
+                "donationDate",
+                "displayName",
+                "version",
+                "ornamentId",
+                "slot",
+            },
+        )
+        self.assertEqual(
+            self.store._items(self.store.slots),
+            [{"eventId": "christmas-2026", "slot": 0, "donationId": "1"}],
+        )
+
+    def test_donation_that_never_counts_gets_no_ornament_or_slot(self):
+        self.store.process(gift(status="pending"), VERSION)
+        (row,) = self.store._items(self.store.donations)
+        self.assertNotIn("ornamentId", row)
+        self.assertNotIn("slot", row)
+        self.assertEqual(self.store._items(self.store.slots), [])
+
+    def test_newer_refund_delivered_first_blocks_the_older_paid_state(self):
+        self.store.process(gift(amount_refunded="25.00"), VERSION + "1")
+        self.store.process(gift(), VERSION)
+        self.assertEqual(self.public()["ornaments"], [])
+        self.assertEqual(self.public()["event"]["totalRaised"], 0)
 
     def test_null_questions_produce_an_anonymous_ornament(self):
         self.store.process(gift(questions=None), VERSION)

@@ -1,12 +1,14 @@
 """Donation normalization, idempotent writes, and persistent ornament positions.
 
-Both tables are partitioned by eventId, so event reads need no scan or GSI.
-Ornaments also hold SLOT# reservations. Conditional writes make allocation safe
-without cross-table transactions; retries finish incomplete assignments.
+Each stored donation is one row in the donations table. A donation that counts
+toward the event gets an ornamentId and, while capacity allows, a slot. The
+slots table holds one reservation per taken position so no two donations can
+share one. Both tables are partitioned by eventId, so event reads are queries.
+MRSC tables have no transactions: conditional writes keep allocation safe, and
+retries finish any incomplete assignment.
 """
 
 import os
-from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
@@ -15,6 +17,7 @@ from boto3.dynamodb.conditions import Attr, Key
 from donation_config import timestamp
 
 CENTS = Decimal(".01")
+KEY_FIELDS = ("eventId", "donationId")
 
 
 def money(value):
@@ -37,14 +40,13 @@ def normalize(donation, event, version):
     """Allowlist storage fields; never persist the complete Donorbox payload."""
     if str(donation["campaign"]["id"]) != event.campaign_id:
         return None
-    donor_id = str(donation["donor"]["id"])
     donation_id = str(donation["id"])
-    if not donor_id.isdigit() or not donation_id.isdigit():
+    if not donation_id.isdigit():
         raise ValueError("Invalid Donorbox identifier.")
     questions = {
         q["question"]: q.get("answer") for q in donation.get("questions") or []
     }
-    anonymous = questions.get(event.consent_question) not in (True, "Yes", "yes")
+    consented = questions.get(event.consent_question) in (True, "Yes", "yes")
     display = questions.get(event.display_name_question)
     if not isinstance(display, str) or not display.strip():
         display = donation["donor"].get("first_name") or "Supporter"
@@ -55,14 +57,12 @@ def normalize(donation, event, version):
     return {
         "eventId": event.event_id,
         "donationId": donation_id,
-        "donorId": donor_id,
         "amount": amount,
         "refunded": refunded,
         "currency": str(donation["currency"]).upper(),
         "status": str(donation["status"]).lower(),
         "donationDate": timestamp(donation["donation_date"]).isoformat(),
-        "anonymous": anonymous,
-        "displayName": "Anonymous supporter" if anonymous else display.strip()[:80],
+        "displayName": display.strip()[:80] if consented else "Anonymous supporter",
         "version": version,
     }
 
@@ -86,127 +86,129 @@ class DonationStore:
         self.event = event
         db = boto3.resource("dynamodb")
         self.donations = db.Table(os.environ["DONATIONS_TABLE_NAME"])
-        self.ornaments = db.Table(os.environ["ORNAMENTS_TABLE_NAME"])
+        self.slots = db.Table(os.environ["ORNAMENT_SLOTS_TABLE_NAME"])
 
-    def _items(self, table, *, prefix=None):
-        condition = Key("eventId").eq(self.event.event_id)
-        if prefix:
-            condition &= Key("ornamentKey").begins_with(prefix)
+    def _items(self, table):
         paginator = table.meta.client.get_paginator("query")
         return [
             item
             for page in paginator.paginate(
                 TableName=table.name,
-                KeyConditionExpression=condition,
+                KeyConditionExpression=Key("eventId").eq(self.event.event_id),
                 ConsistentRead=True,
             )
             for item in page.get("Items", [])
         ]
 
-    def _get(self, table, **key):
-        return table.get_item(
-            Key={"eventId": self.event.event_id, **key}, ConsistentRead=True
-        ).get("Item")
+    def _key(self, donation_id):
+        return {"eventId": self.event.event_id, "donationId": donation_id}
 
     @staticmethod
-    def _put_if(table, item, condition):
-        """Write item if condition holds; return whether it was written."""
-        try:
-            table.put_item(Item=item, ConditionExpression=condition)
-            return True
-        except table.meta.client.exceptions.ConditionalCheckFailedException:
-            return False
+    def _conditional_check_failed(table):
+        return table.meta.client.exceptions.ConditionalCheckFailedException
 
     def process(self, donation, version):
         item = normalize(donation, self.event, version)
         if item is None:
             return "ignored"
+        row = self._write_payment(item)
+        if row is None:
+            return "ignored"
+        if net_amount(row, self.event) > 0 and "slot" not in row:
+            self.assign_ornament(row)
+        return "processed"
+
+    def _write_payment(self, item):
+        """Store a newer payment state; return the stored row, or None if absent.
+
+        An update, not a put, so the row's ornamentId and slot survive.
+        """
+        fields = {k: v for k, v in item.items() if k not in KEY_FIELDS}
+        version = item["version"]
         if in_window(item, self.event):
             newer = Attr("version").not_exists() | Attr("version").lt(version)
         else:
             # Out-of-window updates only correct a stored payment, e.g. a date
             # change that must remove a previously eligible gift from the tree.
-            newer = Attr("donationId").exists() & Attr("version").lt(version)
-        if not self._put_if(self.donations, item, newer):
-            # Even a duplicate/stale delivery must repair partial processing.
-            item = self._get(self.donations, donationId=item["donationId"])
-            if item is None:
-                return "ignored"
-        if net_amount(item, self.event) > 0:
-            self.ensure_ornament(item["donationId"])
-        return "processed"
+            newer = Attr("version").exists() & Attr("version").lt(version)
+        try:
+            return self.donations.update_item(
+                Key=self._key(item["donationId"]),
+                UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
+                ExpressionAttributeNames={f"#{k}": k for k in fields},
+                ExpressionAttributeValues={f":{k}": v for k, v in fields.items()},
+                ConditionExpression=newer,
+                ReturnValues="ALL_NEW",
+            )["Attributes"]
+        except self._conditional_check_failed(self.donations):
+            # Duplicate/stale deliveries still repair partial processing.
+            return self.donations.get_item(
+                Key=self._key(item["donationId"]), ConsistentRead=True
+            ).get("Item")
 
-    def ensure_ornament(self, donation_id):
-        key = f"DONATION#{donation_id}"
-        ornament = {
-            "eventId": self.event.event_id,
-            "ornamentKey": key,
-            "ornamentId": str(uuid4()),
-            "donationId": donation_id,
-        }
-        if not self._put_if(self.ornaments, ornament, Attr("ornamentKey").not_exists()):
-            ornament = self._get(self.ornaments, ornamentKey=key)
-        if ornament.get("slot") is not None:
-            return
-        slot = self._claim_slot(ornament["ornamentId"])
-        # Overflow donations keep their ornament identity without a position.
-        # A later delivery/import can assign a slot if capacity increases.
+    def assign_ornament(self, row):
+        """Give a counting donation its public ID and, if one is free, a slot.
+
+        Overflow donations keep an ornamentId with no slot; a later delivery or
+        import assigns one if capacity increases.
+        """
+        slot = self._claim_slot(row["donationId"])
+        names = {"#ornamentId": "ornamentId"}
+        values = {":ornamentId": str(uuid4())}
+        update = "SET #ornamentId = if_not_exists(#ornamentId, :ornamentId)"
         if slot is not None:
-            self.ornaments.update_item(
-                Key={"eventId": self.event.event_id, "ornamentKey": key},
-                UpdateExpression="SET #slot = :slot",
-                ExpressionAttributeNames={"#slot": "slot"},
-                ExpressionAttributeValues={":slot": slot},
-            )
+            names["#slot"] = "slot"
+            values[":slot"] = slot
+            update += ", #slot = :slot"
+        self.donations.update_item(
+            Key=self._key(row["donationId"]),
+            UpdateExpression=update,
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+        )
 
-    def _claim_slot(self, owner):
-        """Reclaim the owner's earlier reservation, else take the lowest free slot."""
-        claims = self._items(self.ornaments, prefix="SLOT#")
-        owned = [int(c["slot"]) for c in claims if c["owner"] == owner]
+    def _claim_slot(self, donation_id):
+        """Reuse the donation's earlier reservation, else take the lowest free slot."""
+        claims = self._items(self.slots)
+        owned = [int(c["slot"]) for c in claims if c["donationId"] == donation_id]
         occupied = {int(c["slot"]) for c in claims}
         candidates = owned or [
             slot for slot in range(self.event.slot_count) if slot not in occupied
         ]
         for slot in candidates:
-            claim = {
-                "eventId": self.event.event_id,
-                "ornamentKey": f"SLOT#{slot:04d}",
-                "slot": slot,
-                "owner": owner,
-            }
             # Concurrent writers race here; losers move on to the next free slot.
-            if self._put_if(
-                self.ornaments,
-                claim,
-                Attr("ornamentKey").not_exists() | Attr("owner").eq(owner),
-            ):
+            try:
+                self.slots.put_item(
+                    Item={
+                        "eventId": self.event.event_id,
+                        "slot": slot,
+                        "donationId": donation_id,
+                    },
+                    ConditionExpression=Attr("slot").not_exists()
+                    | Attr("donationId").eq(donation_id),
+                )
                 return slot
+            except self._conditional_check_failed(self.slots):
+                continue
         return None
 
     def public_view(self):
-        eligible = {}
         total = Decimal(0)
-        for donation in self._items(self.donations):
-            amount = net_amount(donation, self.event)
-            if amount > 0:
-                eligible[donation["donationId"]] = donation
-                total += amount
-        public = [
-            {
-                "ornamentId": ornament["ornamentId"],
-                "displayName": eligible[ornament["donationId"]]["displayName"],
-                "slot": ornament.get("slot"),
-            }
-            for ornament in self._items(self.ornaments, prefix="DONATION#")
-            if ornament["donationId"] in eligible
-        ]
-        public.sort(key=lambda o: (o["slot"] is None, o["slot"] or 0, o["ornamentId"]))
-        return {
-            "ornaments": public,
-            "event": {
-                **self.event.public(),
-                "totalRaised": total,
-                "donorCount": len({gift["donorId"] for gift in eligible.values()}),
-            },
-            "updatedAt": datetime.now(UTC).isoformat(),
-        }
+        ornaments = []
+        for row in self._items(self.donations):
+            amount = net_amount(row, self.event)
+            if amount <= 0:
+                continue
+            total += amount
+            if "ornamentId" in row:
+                ornaments.append(
+                    {
+                        "ornamentId": row["ornamentId"],
+                        "displayName": row["displayName"],
+                        "slot": row.get("slot"),
+                    }
+                )
+        ornaments.sort(
+            key=lambda o: (o["slot"] is None, o["slot"] or 0, o["ornamentId"])
+        )
+        return {"ornaments": ornaments, "event": {"totalRaised": total}}

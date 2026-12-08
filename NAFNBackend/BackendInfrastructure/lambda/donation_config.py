@@ -21,19 +21,17 @@ def timestamp(value):
 class DonationEvent:
     event_id: str
     campaign_id: str
-    name: str
     start: datetime
     end: datetime
     currency: str
     slot_count: int
-    timezone: str
     consent_question: str = CONSENT_QUESTION
     display_name_question: str = DISPLAY_NAME_QUESTION
 
     @classmethod
     def from_dict(cls, values):
-        zone_name = values.get("timezone", "America/Denver")
-        zone = ZoneInfo(zone_name)
+        # Boundaries without an offset are local times in the event's zone.
+        zone = ZoneInfo(values.get("timezone", "America/Denver"))
 
         def boundary(key):
             parsed = datetime.fromisoformat(values[key])
@@ -44,12 +42,10 @@ class DonationEvent:
         event = cls(
             event_id=str(values["event_id"]).strip(),
             campaign_id=str(values["campaign_id"]).strip(),
-            name=values["name"].strip(),
             start=boundary("start"),
             end=boundary("end"),
             currency=values.get("currency", "USD").upper(),
             slot_count=int(values.get("slot_count", 40)),
-            timezone=zone_name,
             consent_question=values.get("consent_question", CONSENT_QUESTION),
             display_name_question=values.get(
                 "display_name_question", DISPLAY_NAME_QUESTION
@@ -58,24 +54,12 @@ class DonationEvent:
         if (
             not event.event_id
             or not event.campaign_id.isdigit()
-            or not event.name
             or event.end <= event.start
             or event.currency != "USD"
             or event.slot_count < 1
         ):
             raise ValueError("Invalid donation event configuration (MVP uses USD).")
         return event
-
-    def public(self):
-        return {
-            "id": self.event_id,
-            "name": self.name,
-            "currency": self.currency,
-            "start": self.start.isoformat(),
-            "end": self.end.isoformat(),
-            "timezone": self.timezone,
-            "slotCount": self.slot_count,
-        }
 
 
 def configured_event():
